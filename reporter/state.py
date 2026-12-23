@@ -219,7 +219,7 @@ def prune(db, home: Path, now: int | None = None):
     return prune_source_images(home, now)
 
 
-def reserve(db, project, now, dry, expected_routes=None):
+def reserve(db, project, now, dry, expected_routes=None, interval_minutes=5):
     """Commit a durable reservation before making any network call."""
     with transaction(db):
         mode, cooldown = db.execute("SELECT * FROM control").fetchone()
@@ -229,7 +229,11 @@ def reserve(db, project, now, dry, expected_routes=None):
         channel = row["channel"]
         if expected_routes is not None and expected_routes.get(project) != channel:
             return "blocked"
-        key = (project, channel, now // WINDOW)
+        if interval_minutes not in (5, 10, 15, 30, 60):
+            raise ValueError("unsupported interval")
+        # Slot remains expressed in five-minute UTC units for existing ledger retention.
+        cadence = interval_minutes * 60
+        key = (project, channel, (now // cadence) * (cadence // WINDOW))
         prior = db.execute("SELECT state, attempts FROM deliveries WHERE project=? AND channel=? AND slot=?",
                            key).fetchone()
         if prior and (prior["state"] != "limited" or prior["attempts"] >= 2):
@@ -263,7 +267,7 @@ def reserve(db, project, now, dry, expected_routes=None):
         return key, content, nonce, image
 
 
-def tick(db, dry=False, expected_routes=None):
+def tick(db, dry=False, expected_routes=None, interval_minutes=5):
     token = os.environ.get("DISCORD_BOT_TOKEN")
     if not dry and not token:
         raise ValueError("token required")
@@ -272,7 +276,7 @@ def tick(db, dry=False, expected_routes=None):
             cleanup(db, int(time.time()))
     results = {}
     for project, in db.execute("SELECT project FROM grants ORDER BY project").fetchall():
-        item = reserve(db, project, int(time.time()), dry, expected_routes)
+        item = reserve(db, project, int(time.time()), dry, expected_routes, interval_minutes)
         if isinstance(item, str):
             results[project] = item
             continue

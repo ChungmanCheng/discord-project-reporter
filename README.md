@@ -53,7 +53,7 @@ discord-project-reporter status
 
 ### Configure routes in `.env` (VS Code Terminal)
 
-Copy `.env.example` to `.env`, set the file to mode 0600, enter your own **bot** token and private channel IDs. Never share the token or commit `.env`. `DISCORD_CHANNEL_` followed by an uppercase project slug (underscores become hyphens) names each route. Blank routes are disabled. The file is parsed literally, not executed as a shell script. Every user needs their own bot and channel permissions.
+Copy `.env.example` to `.env`, set the file to mode 0600, enter your own **bot** token and private channel IDs. Never share the token or commit `.env`. `DISCORD_CHANNEL_` followed by an uppercase project slug (underscores become hyphens) names each route. Blank routes are disabled. Set `DISCORD_REPORT_INTERVAL_MINUTES=15` (allowed: 5, 10, 15, 30 or 60; defaults to 5) to change the posting schedule. Restart a running reporter after editing the interval; route reauthorization is not necessary if destinations are unchanged. Producer freshness and seven-day retention are independent of the reporting interval. The file is parsed literally, not executed as a shell script. Every user needs their own bot and channel permissions.
 
 ```sh
 cp .env.example .env  # first-time setup only; do not overwrite an existing .env
@@ -112,7 +112,7 @@ Stopping the process with Ctrl-C leaves persisted grants intact. Global `stop` r
 
 ## Delivery guarantees and limits
 
-- Each UTC five-minute window gets one durable reservation per project and channel. Missed windows are skipped. No previous sample is repeated as new evidence. An active grant with no fresh observation emits a no-update notice each window until paused, expired or stopped.
+- Each configured UTC interval gets one durable reservation per project and channel. Missed windows are skipped. No previous sample is repeated as new evidence. An active grant with no fresh observation emits a no-update notice each window until paused, expired or stopped.
 - The [Discord Create Message API](https://docs.discord.com/developers/resources/message#create-message) gets a deterministic nonce, enforced nonce checking, disabled mention parsing and suppressed link previews. HTTPS uses a fixed host, no redirects, and a ten-second socket timeout. A successful response must contain the expected channel and a message ID. Discord's nonce check covers only a short interval. Keep the same database to preserve local deduplication.
 - A crash can leave a `pending` reservation. A timeout, server error, redirect or invalid receipt is `uncertain`. Neither is automatically retried. Inspect the destination manually. Losing an update is possible. Explicit rejections skip that slot. [HTTP 429](https://docs.discord.com/developers/topics/rate-limits) starts a shared cooldown using the longer valid retry hint, or 60 seconds if absent. At most one retry is allowed in the same slot after cooldown. Use the loop to handle it automatically. A one-shot command exits 1 on a delivery problem or cooldown and 2 on configuration or input errors.
 - `status` shows private grant metadata and the latest delivery outcome, never the summary, picture or token. The slot number is Unix time divided by 300 and rounded down. Do not publish this output or the spool. HTTP exceptions and response bodies are excluded from logs.

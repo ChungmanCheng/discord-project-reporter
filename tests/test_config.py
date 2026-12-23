@@ -14,13 +14,14 @@ class ConfigTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve() / 'spool'
         self.env = self.home.parent / '.env'
-        self.env.write_text('DISCORD_BOT_TOKEN=synthetic.secret\nDISCORD_CHANNEL_ALPHA_GAME=111111111111111111\nDISCORD_CHANNEL_BETA=222222222222222222\nDISCORD_CHANNEL_UNUSED=\n')
+        self.env.write_text('DISCORD_BOT_TOKEN=synthetic.secret\nDISCORD_CHANNEL_ALPHA_GAME=111111111111111111\nDISCORD_CHANNEL_BETA=222222222222222222\nDISCORD_CHANNEL_UNUSED=\nDISCORD_REPORT_INTERVAL_MINUTES=15\n')
         self.env.chmod(0o600)
     def cli(self, *args):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             return main(['--home',str(self.home),*args])
     def test_end_to_end_routes_no_delivery(self):
         with patch('http.client.HTTPSConnection') as http:
+            self.assertEqual(config.interval_minutes(config.read_env(self.env)),15)
             self.assertEqual(self.cli('init'),0)
             self.assertEqual(self.cli('--env-file',str(self.env),'configure','--minutes','60','--confirm-private'),0)
             with closing(state.connect(self.home)) as db:

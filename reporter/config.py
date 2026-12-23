@@ -6,6 +6,7 @@ import re
 from . import discord, png, state
 
 PREFIX = 'DISCORD_CHANNEL_'
+INTERVAL_KEY = 'DISCORD_REPORT_INTERVAL_MINUTES'
 KEY = re.compile(r'[A-Z][A-Z0-9_]*')
 TOKEN = re.compile(r'[A-Za-z0-9_.-]+')
 
@@ -28,6 +29,11 @@ def read_env(path: Path):
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
             value = value[1:-1]
+        if key == INTERVAL_KEY:
+            if value not in ('5','10','15','30','60'):
+                raise ValueError('unsupported interval')
+            result[key] = value
+            continue
         if key != 'DISCORD_BOT_TOKEN' and not key.startswith(PREFIX):
             raise ValueError('unknown configuration key')
         if value and not (TOKEN.fullmatch(value) if key == 'DISCORD_BOT_TOKEN' else discord.CHANNEL.fullmatch(value)):
@@ -48,3 +54,7 @@ def routes(values):
     if not result:
         raise ValueError('no destinations configured')
     return result
+
+
+def interval_minutes(values):
+    return int(values.get(INTERVAL_KEY, "5"))

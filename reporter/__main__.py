@@ -82,7 +82,7 @@ def run(args):
                     state.prune_source_images(home, int(time.time()))
                 if args.env_file and config.routes(values) != state.routes(db):
                     raise ValueError("configuration changed; stop and re-authorize")
-                results = state.tick(db, args.dry_run, config.routes(values) if args.env_file else None)
+                results = state.tick(db, args.dry_run, config.routes(values) if args.env_file else None, config.interval_minutes(values))
                 if command == "run-once":
                     emit(results)
                     return int(bool({"uncertain", "blocked", "rejected", "limited", "cooldown"}

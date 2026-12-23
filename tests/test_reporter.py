@@ -55,6 +55,18 @@ class ReporterTests(unittest.TestCase):
     def tick(self, dry=False):
         return state.tick(self.db, dry)["demo"]
 
+    def test_fifteen_minute_cadence_preserves_five_minute_ledger_units(self):
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.now += 300
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "already reserved")
+        self.now += 300
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "already reserved")
+        self.now += 300
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        slots = [r[0] for r in self.db.execute("SELECT slot FROM deliveries ORDER BY slot")]
+        self.assertEqual(slots, [6000000,6000003])
+        self.assertEqual(self.http.call_count, 2)
+
     def test_explicit_historical_evidence_is_labeled_and_bounded(self):
         self.write(make_png())
         original = state.utc(self.now - 600)
