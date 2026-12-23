@@ -15,3 +15,5 @@ spool/
 policy.json
 config.json
 .DS_Store
+
+!.env.example

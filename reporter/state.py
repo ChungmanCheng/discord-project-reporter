@@ -101,6 +101,25 @@ def control(db, command, project=None, *, channel=None, minutes=0, images=False)
                        ("active" if command == "resume" else "paused",))
 
 
+def routes(db):
+    return {row["project"]: row["channel"] for row in db.execute("SELECT project,channel FROM grants")}
+
+
+def configure(db, destinations, *, minutes, images=False):
+    """Explicitly replace the complete route set, atomically, while paused."""
+    if not destinations or not 5 <= minutes <= 10080 or any(
+            not SLUG.fullmatch(project) or not discord.CHANNEL.fullmatch(channel)
+            for project, channel in destinations.items()):
+        raise ValueError("invalid routes")
+    now = int(time.time())
+    with transaction(db):
+        db.execute("UPDATE control SET mode='paused'")
+        db.execute("DELETE FROM grants")
+        db.executemany("INSERT INTO grants VALUES (?,?,?,0,?,?)", (
+            (project, channel, now + 60 * minutes, images, now)
+            for project, channel in destinations.items()))
+
+
 def timestamp(value):
     if not isinstance(value, str) or not value.endswith("Z"):
         raise ValueError("use UTC")
@@ -192,7 +211,7 @@ def prune(db, home: Path, now: int | None = None):
     return prune_source_images(home, now)
 
 
-def reserve(db, project, now, dry):
+def reserve(db, project, now, dry, expected_routes=None):
     """Commit a durable reservation before making any network call."""
     with transaction(db):
         mode, cooldown = db.execute("SELECT * FROM control").fetchone()
@@ -200,6 +219,8 @@ def reserve(db, project, now, dry):
         if mode != "active" or not row or row["paused"] or row["expires"] <= now:
             return "disabled"
         channel = row["channel"]
+        if expected_routes is not None and expected_routes.get(project) != channel:
+            return "blocked"
         key = (project, channel, now // WINDOW)
         prior = db.execute("SELECT state, attempts FROM deliveries WHERE project=? AND channel=? AND slot=?",
                            key).fetchone()
@@ -231,7 +252,7 @@ def reserve(db, project, now, dry):
         return key, content, nonce, image
 
 
-def tick(db, dry=False):
+def tick(db, dry=False, expected_routes=None):
     token = os.environ.get("DISCORD_BOT_TOKEN")
     if not dry and not token:
         raise ValueError("token required")
@@ -240,7 +261,7 @@ def tick(db, dry=False):
             cleanup(db, int(time.time()))
     results = {}
     for project, in db.execute("SELECT project FROM grants ORDER BY project").fetchall():
-        item = reserve(db, project, int(time.time()), dry)
+        item = reserve(db, project, int(time.time()), dry, expected_routes)
         if isinstance(item, str):
             results[project] = item
             continue

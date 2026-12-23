@@ -9,16 +9,21 @@ import sys
 import time
 import zlib
 
-from . import state
+from . import config, state
 
 
 def parser():
     root = argparse.ArgumentParser(prog="discord-project-reporter", allow_abbrev=False)
     root.add_argument("--home", type=Path, default=Path.home() / ".discord-project-reporter")
+    root.add_argument("--env-file", type=Path, help="read an owner-only, literal .env file")
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="create a paused, empty private spool")
     commands.add_parser("status", help="inspect consent and last outcomes locally")
     commands.add_parser("prune", help="clean stale records and old spool PNGs without sending")
+    configure = commands.add_parser("configure", help="replace approved routes from .env and pause delivery")
+    configure.add_argument("--minutes", type=int, required=True)
+    configure.add_argument("--confirm-private", action="store_true", required=True)
+    configure.add_argument("--screenshots", action="store_true")
     start = commands.add_parser("start", allow_abbrev=False, help="authorize five-minute posts for a project")
     start.add_argument("project")
     start.add_argument("--channel", required=True)
@@ -43,9 +48,18 @@ def emit(data):
 
 def run(args):
     command = args.command
+    values = config.read_env(args.env_file) if args.env_file else {}
+    if args.env_file and command in ("loop", "run-once"):
+        os.environ.pop("DISCORD_BOT_TOKEN", None)
+        if values.get("DISCORD_BOT_TOKEN"):
+            os.environ["DISCORD_BOT_TOKEN"] = values["DISCORD_BOT_TOKEN"]
     home = args.home.absolute()
     with closing(state.connect(home, create=command == "init")) as db:
-        if command == "start":
+        if command == "configure":
+            state.configure(db, config.routes(values), minutes=args.minutes, images=args.screenshots)
+        elif args.env_file and command in ("loop", "run-once") and config.routes(values) != state.routes(db):
+            raise ValueError("configuration changed; re-authorize routes before delivery")
+        elif command == "start":
             state.control(db, command, args.project, channel=args.channel,
                           minutes=args.minutes, images=args.screenshots)
         elif command in ("pause", "resume", "stop"):
@@ -66,7 +80,9 @@ def run(args):
                     return 0
                 if not args.dry_run:
                     state.prune_source_images(home, int(time.time()))
-                results = state.tick(db, args.dry_run)
+                if args.env_file and config.routes(values) != state.routes(db):
+                    raise ValueError("configuration changed; stop and re-authorize")
+                results = state.tick(db, args.dry_run, config.routes(values) if args.env_file else None)
                 if command == "run-once":
                     emit(results)
                     return int(bool({"uncertain", "blocked", "rejected", "limited", "cooldown"}

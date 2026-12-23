@@ -51,6 +51,24 @@ discord-project-reporter status
 
 `init` refuses to overwrite existing state and starts globally paused with no destinations. `start` records consent to recurring posts for 5–10,080 minutes, measured from authorization, including time paused. Omit `--screenshots` for text only. Repeating `start` replaces that project's grant and clears its stored input. If delivery is already active, a new grant is immediately eligible. Pause before editing destinations. Only the local operator should run control commands.
 
+### Configure routes in `.env` (VS Code Terminal)
+
+Copy `.env.example` to `.env`, set the file to mode 0600, enter your own **bot** token and private channel IDs. Never share the token or commit `.env`. `DISCORD_CHANNEL_` followed by an uppercase project slug (underscores become hyphens) names each route. Blank routes are disabled. The file is parsed literally, not executed as a shell script. Every user needs their own bot and channel permissions.
+
+```sh
+cp .env.example .env  # first-time setup only; do not overwrite an existing .env
+chmod 600 .env
+# Edit .env in VS Code before continuing.
+python3 -B -m reporter init  # first time only
+python3 -B -m reporter --env-file .env configure --minutes 10080 --confirm-private --screenshots
+python3 -B -m reporter status
+python3 -B -m reporter resume
+python3 -B -m reporter --env-file .env run-once --dry-run
+python3 -B -m reporter --env-file .env loop
+```
+
+`configure` atomically replaces the entire route list, resets samples and grants, and pauses delivery until explicitly resumed. Grants expire after at most seven days; re-authorize intentionally. The delivery process checks that the exact route list in its loaded file matches its approved database routes. Stop the foreground loop before changing `.env`, then repeat `configure`, inspect `status`, and resume. Use `--home` consistently before subcommands to select a private spool on another drive. The reporter cannot grant Discord permissions or receive or answer chat; an authorized producer must provide each factual report.
+
 ### Feed the reporter
 
 A producer should pass one UTF-8 JSON object on standard input. For example, after a real check, substitute the measured summary and observation time.
@@ -68,7 +86,7 @@ printf '{"observed_at":"%s","summary":"Synthetic example check completed."}\n' \
 
 ### Run, pause and stop
 
-Give only the delivery process a **bot** token via the `DISCORD_BOT_TOKEN` environment variable, ideally injected by a local secret manager or supervisor. Never use a user token, commit credentials, paste them into a command line or put secrets in a summary or screenshot. The reporter does not load dotenv files. Keep the system clock synchronized.
+Give only the delivery process a **bot** token via the `DISCORD_BOT_TOKEN` environment variable, ideally injected by a local secret manager or supervisor. Never use a user token, commit credentials, paste them into a command line or put secrets in a summary or screenshot. The reporter only loads a dotenv file when explicitly passed with `--env-file`. Keep the system clock synchronized.
 
 ```sh
 discord-project-reporter resume
