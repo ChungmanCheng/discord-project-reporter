@@ -1,0 +1,105 @@
+# Discord Project Reporter
+
+Send short, timestamped project updates and optional PNG screenshots to explicitly approved private Discord channels every five minutes. A local Python process reads a protected SQLite spool and sends through a dedicated Discord bot. It has no inbound chat handler, AI service, account automation, screen capture or dependency on an existing assistant.
+
+**What you supply** — A trusted project runner must generate each real status and screenshot. The reporter never reads your desktop, repository, assistant conversations or other project history. When there is no new, fresh sample it sends a short no-update notice. A running reporter does not prove that work is progressing.
+
+## Install and test offline
+
+Use Python 3.10+ on Linux or macOS with a private local filesystem. There are no runtime dependencies beyond the Python standard library, including SQLite and zlib. Installation uses setuptools. From a checkout, run the following in a shell.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+python -B -m unittest discover -s tests -v
+```
+
+For an offline source checkout you can use `python3 -m reporter` in place of `discord-project-reporter` without installing anything. Tests use temporary files, a synthetic image and mocked HTTPS.
+
+### Try a disposable demo
+
+These commands require no token and never send. The demo uses a separate private temporary spool and a synthetic numeric placeholder. Use a direct, symlink-free home path.
+
+```sh
+demo_home=$(python3 -c 'import tempfile, pathlib; print(pathlib.Path(tempfile.mkdtemp()).resolve())')
+demo() { discord-project-reporter --home "$demo_home" "$@"; }
+demo init
+demo start demo --channel "$(python3 -c 'print("1"*18)')" --minutes 15 --confirm-private --screenshots
+python3 examples/synthetic.py "$demo_home" | demo publish-status demo
+demo run-once --dry-run   # disabled until global resume
+demo resume
+demo run-once --dry-run   # preview with PNG
+demo status
+demo stop
+```
+
+The example generates a small colored bar, never captures a screen and only writes `demo.png` in the supplied directory. A dry run reports readiness and image inclusion without printing content, making requests or claiming a slot. Keep demo and live homes separate.
+
+## Authorize a live destination
+
+1. Create a dedicated application and bot in the [Discord Developer Portal](https://discord.com/developers/applications). Install it only in your own intended server. Restrict its role and channel overrides to **View Channel**, **Send Messages** and, only for pictures, **Attach Files**. Avoid Administrator and broad server access. No Gateway connection, Message Content Intent, membership intent, history access or webhook is needed.
+2. Review the actual private text channel's members and role overrides. Deny public visibility and restrict the bot to the approved channels. Copy the exact channel ID using Discord Developer Mode. The reporter trusts the owner's confirmation and cannot verify the channel audience. A channel becoming public is a reason to pause immediately.
+3. Choose an owner-controlled service account and private local storage outside any checkout or shared drive. By default this is `~/.discord-project-reporter`. Use `--home /absolute/private/directory` **before** each command to change it. Keep that home stable across restarts. The SQLite file contains the local configuration, grants, latest inputs and delivery ledger.
+4. Authorize each project separately. Set `CHANNEL_ID` locally to your verified channel. A project slug begins with a lowercase letter, followed by lowercase letters, digits or hyphens, 40 characters at most. It is visible in Discord.
+
+```sh
+discord-project-reporter init
+discord-project-reporter start demo --channel "$CHANNEL_ID" --minutes 60 --confirm-private --screenshots
+discord-project-reporter status
+```
+
+`init` refuses to overwrite existing state and starts globally paused with no destinations. `start` records consent to recurring posts for 5–10,080 minutes, measured from authorization, including time paused. Omit `--screenshots` for text only. Repeating `start` replaces that project's grant and clears its stored input. If delivery is already active, a new grant is immediately eligible. Pause before editing destinations. Only the local operator should run control commands.
+
+### Feed the reporter
+
+A producer should pass one UTF-8 JSON object on standard input. For example, after a real check, substitute the measured summary and observation time.
+
+```sh
+printf '{"observed_at":"%s","summary":"Synthetic example check completed."}\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | discord-project-reporter publish-status demo
+```
+
+- Supply `observed_at` as UTC in `YYYY-MM-DDTHH:MM:SSZ` and a printable, single-line `summary` of up to 850 characters. Use factual deltas, blockers and next steps. Input is limited to 8 KiB. Unknown or duplicate fields, including destinations, filenames and URLs as separate fields, are rejected. No shell operations are derived from content.
+- For a picture, capture **only the approved project's view**. Crop out desktops, credentials, personal notifications, hidden windows and unrelated work. Flatten transparent pixels and inspect what will be shared. Save a private regular file named `demo.png` for project `demo`, directly in the reporter home. Write a new mode-0600 temporary file there, finish writing, then atomically replace the target. Avoid symlinks and hard links. Include the actual UTC `captured_at` in the same JSON object, at or before observation time. Omit the field entirely for text-only updates.
+- Images must be non-interlaced 8-bit RGB or RGBA PNG, at most 4 MiB, 8,192 pixels per edge and 12 megapixels. The reader checks structure, checksums and bounded decompression, removes optional metadata and rejects unsupported formats. Pixel contents and project provenance cannot be verified. An invalid fresh image rejects that submission. Fix it or submit the text alone. Stale images are omitted.
+- Only the latest accepted sample is retained. Future, pre-grant, five-minute-old and out-of-order observations are refused. Image age and the source file's modification time are checked independently at intake. The captured timestamp is checked again before reservation. The producer can remove its PNG after acceptance. A paused grant can receive new data locally.
+- Run a trusted producer at least once per five minutes, preferably just before the next UTC boundary. It can call the CLI with a fixed project argument and pass JSON on stdin. Keep the bot credential out of the producer environment. Never give untrusted projects shell or filesystem access as the reporter user. Processes sharing its OS identity are trusted administrators. Isolate producers behind your own authenticated, validating adapter if they are remote or untrusted. No network ingestion service is included.
+
+### Run, pause and stop
+
+Give only the delivery process a **bot** token via the `DISCORD_BOT_TOKEN` environment variable, ideally injected by a local secret manager or supervisor. Never use a user token, commit credentials, paste them into a command line or put secrets in a summary or screenshot. The reporter does not load dotenv files. Keep the system clock synchronized.
+
+```sh
+discord-project-reporter resume
+discord-project-reporter run-once --dry-run
+# In the dedicated process with the bot secret in its environment
+discord-project-reporter loop
+```
+
+Use a supervised foreground loop on an always-on machine, or invoke `run-once` periodically with the same home. The loop checks every five seconds. Starting mid-window can produce an immediate post, followed by another at the next boundary. Use a second terminal for controls.
+
+```sh
+discord-project-reporter pause demo
+discord-project-reporter resume demo
+discord-project-reporter pause        # suspend all delivery
+discord-project-reporter resume       # preserves individual pauses
+discord-project-reporter status
+discord-project-reporter stop demo    # revoke and forget one project
+discord-project-reporter stop         # revoke all grants and end the loop
+```
+
+Stopping the process with Ctrl-C leaves persisted grants intact. Global `stop` requires new grants and another global `resume`, followed by restarting the loop. Pause or stop cannot recall an already reserved request. Disable the bot's channel permissions or rotate its token for emergency revocation.
+
+## Delivery guarantees and limits
+
+- Each UTC five-minute window gets one durable reservation per project and channel. Missed windows are skipped. No previous sample is repeated as new evidence. An active grant with no fresh observation emits a no-update notice each window until paused, expired or stopped.
+- The [Discord Create Message API](https://docs.discord.com/developers/resources/message#create-message) gets a deterministic nonce, enforced nonce checking, disabled mention parsing and suppressed link previews. HTTPS uses a fixed host, no redirects, and a ten-second socket timeout. A successful response must contain the expected channel and a message ID. Discord's nonce check covers only a short interval. Keep the same database to preserve local deduplication.
+- A crash can leave a `pending` reservation. A timeout, server error, redirect or invalid receipt is `uncertain`. Neither is automatically retried. Inspect the destination manually. Losing an update is possible. Explicit rejections skip that slot. [HTTP 429](https://docs.discord.com/developers/topics/rate-limits) starts a shared cooldown using the longer valid retry hint, or 60 seconds if absent. At most one retry is allowed in the same slot after cooldown. Use the loop to handle it automatically. A one-shot command exits 1 on a delivery problem or cooldown and 2 on configuration or input errors.
+- `status` shows private grant metadata and the latest delivery outcome, never the summary, picture or token. The slot number is Unix time divided by 300 and rounded down. Do not publish this output or the spool. HTTP exceptions and response bodies are excluded from logs.
+
+## Retention and privacy
+
+The home must be owner-only (0700), with owner-only files (0600). The database is local plaintext. Use encrypted storage if required. Live ticks purge stale samples and expired sample data, clear stale image blobs and prune delivery metadata at the seven-day window boundary (at most seven days, using the UTC slot start). Stopped or offline processes cannot perform cleanup. Expired grants remain visible until replaced or revoked. Stopping clears corresponding grant and sample rows. Receipts, producer-created PNGs, backups, filesystem remnants and Discord posts have independent retention. Remove source images and manage backups and Discord retention separately. SQLite deletion cannot guarantee physical erasure.
+
+This independent utility does not alter other integrations, subscribe to messages, operate approval prompts or grant permissions elsewhere. MIT licensed. See [LICENSE](LICENSE).

@@ -1,0 +1,303 @@
+"""All delivery tests replace HTTPSConnection. No network or real tokens."""
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zlib
+
+from examples.synthetic import chunk, make_png
+from reporter import discord, png, state
+from reporter.__main__ import main
+
+CHANNEL = "1" * 18
+RECEIPT = "2" * 18
+TOKEN = "synthetic-test-value"
+
+
+class ReporterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name).resolve() / "spool"
+        self.image = self.home / "demo.png"
+        self.now = 300 * 6000000
+        patches = [patch.dict(os.environ, DISCORD_BOT_TOKEN=TOKEN),
+                   patch("time.time", side_effect=lambda: self.now),
+                   patch("http.client.HTTPSConnection")]
+        for item in patches:
+            self.http = item.start()
+            self.addCleanup(item.stop)
+        self.conn = self.http.return_value
+        self.response = self.conn.getresponse.return_value
+        self.response.status = 200
+        self.response.read.return_value = json.dumps({"id": RECEIPT, "channel_id": CHANNEL}).encode()
+        self.response.getheader.return_value = None
+        self.db = state.connect(self.home, create=True)
+        self.addCleanup(lambda: self.db.close())
+        self.start()
+        state.control(self.db, "resume")
+
+    def start(self, project="demo", images=True, minutes=60):
+        state.control(self.db, "start", project, channel=CHANNEL, images=images, minutes=minutes)
+
+    def ingest(self, **extra):
+        data = {"observed_at": state.utc(self.now), "summary": "Synthetic completed step", **extra}
+        return state.ingest(self.db, self.home, "demo", json.dumps(data).encode())
+
+    def write(self, data):
+        self.image.write_bytes(data)
+        self.image.chmod(0o600)
+        os.utime(self.image, (self.now, self.now))
+
+    def tick(self, dry=False):
+        return state.tick(self.db, dry)["demo"]
+
+    def test_default_paused_expiry_and_stopped(self):
+        another = state.connect(self.home / "second", create=True)
+        try:
+            self.assertEqual(state.status(another)["mode"], "paused")
+            self.assertEqual(state.status(another)["projects"], [])
+            with self.assertRaises(FileExistsError):
+                state.connect(self.home / "second", create=True)
+        finally:
+            another.close()
+        for project in ("demo", None):
+            state.control(self.db, "pause", project)
+            self.assertEqual(self.tick(), "disabled")
+            state.control(self.db, "resume", project)
+        self.now += 3600
+        self.assertEqual(self.tick(), "disabled")
+        with self.assertRaises(ValueError):
+            state.control(self.db, "resume", "demo")
+        state.control(self.db, "stop")
+        self.assertEqual(state.status(self.db)["mode"], "stopped")
+        self.start()
+        self.assertEqual(self.tick(), "disabled")
+        self.http.assert_not_called()
+
+    def test_overrides_unknown_project_and_consent(self):
+        for extra in ({"channel": CHANNEL}, {"channel_id": CHANNEL}, {"path": "/tmp/x"},
+                      {"project": "other"}, {"summary": TOKEN}, {"observed_at": state.utc(self.now+1)}):
+            with self.assertRaises(ValueError):
+                self.ingest(**extra)
+        for bad in ("../other", "X", "demo.png"):
+            with self.assertRaises(ValueError):
+                self.start(bad)
+        self.start(images=False)
+        with self.assertRaises(ValueError):
+            self.ingest(captured_at=state.utc(self.now))
+        with self.assertRaises(ValueError):
+            state.ingest(self.db, self.home, "missing", b'{"summary":"hi","observed_at":"2026-01-01T00:00:00Z"}')
+        self.http.assert_not_called()
+
+    def test_dry_then_multipart_receipt_idempotency_and_restart(self):
+        self.write(make_png())
+        self.ingest(captured_at=state.utc(self.now))
+        self.assertEqual(self.tick(dry=True), "preview with PNG")
+        self.http.assert_not_called()
+        self.assertEqual(self.tick(), "sent")
+        self.http.assert_called_once_with("discord.com", timeout=10)
+        method, path, body, headers = self.conn.request.call_args.args
+        self.assertEqual((method, path), ("POST", f"/api/v10/channels/{CHANNEL}/messages"))
+        self.assertEqual(headers["Authorization"], "Bot " + TOKEN)
+        self.assertIn(b'name="files[0]"', body)
+        self.assertIn(make_png(), body)
+        self.assertNotIn(TOKEN.encode(), body)
+        payload = json.loads(body.split(b"\r\n\r\n")[1].split(b"\r\n")[0])
+        self.assertEqual(payload["allowed_mentions"], {"parse": []})
+        self.assertTrue(payload["enforce_nonce"])
+        self.assertEqual(len(payload["nonce"]), 24)
+        self.db.close()
+        self.db = state.connect(self.home)
+        self.assertEqual(self.tick(), "already reserved")
+        self.conn.request.assert_called_once()
+        self.assertEqual(state.status(self.db)["projects"][0]["last"]["receipt"], RECEIPT)
+        self.now += 300
+        self.assertEqual(self.tick(), "sent")
+        self.assertIn(b"No new status", self.conn.request.call_args.args[2])
+        self.assertNotIn(b"Synthetic completed", self.conn.request.call_args.args[2])
+
+    def test_pre_send_crash(self):
+        state.reserve(self.db, "demo", self.now, False)
+        self.db.close()
+        self.db = state.connect(self.home)
+        self.assertEqual(self.tick(), "already reserved")
+        self.http.assert_not_called()
+
+    def test_timeout_redaction_and_no_retry(self):
+        self.ingest()
+        self.conn.request.side_effect = TimeoutError(TOKEN)
+        with patch("sys.stdout", new_callable=io.StringIO) as out, patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(main(["--home", str(self.home), "run-once"]), 1)
+            self.assertIn("uncertain", out.getvalue())
+            self.assertNotIn(TOKEN, out.getvalue() + err.getvalue())
+        self.assertEqual(self.tick(), "already reserved")
+        self.conn.request.assert_called_once()
+        self.assertNotIn(TOKEN.encode(), (self.home / "reporter.sqlite3").read_bytes())
+
+    def test_wrong_receipt_redirect_and_server_error(self):
+        for code in (200, 302, 503):
+            self.response.status = code
+            self.response.read.return_value = b'{"channel_id":"wrong"}'
+            self.assertEqual(self.tick(), "uncertain")
+            self.assertEqual(self.tick(), "already reserved")
+            self.now += 300
+        self.assertEqual(self.conn.request.call_count, 3)
+
+    def test_rate_limit_global_cooldown_and_bounded_retry(self):
+        self.start("other")
+        self.response.status = 429
+        self.response.getheader.return_value = "2"
+        self.response.read.return_value = b'{"retry_after": 4.1}'
+        self.assertEqual(state.tick(self.db), {"demo": "limited", "other": "cooldown"})
+        original = json.loads(self.conn.request.call_args.args[2])["nonce"]
+        self.now += 5
+        self.assertEqual(self.tick(), "cooldown")
+        self.now += 1
+        self.assertEqual(self.tick(), "limited")
+        self.assertEqual(original, json.loads(self.conn.request.call_args.args[2])["nonce"])
+        self.now += 6
+        self.assertEqual(self.tick(), "already reserved")
+        self.assertEqual(discord.retry_delay(None, b"bad"), 60)
+
+    def test_stale_status_and_image(self):
+        self.write(make_png())
+        first = state.utc(self.now)
+        self.now += 301
+        with self.assertRaises(ValueError):
+            self.ingest(observed_at=first)
+        self.assertEqual(self.ingest(captured_at=first), "accepted text")
+        self.assertEqual(self.tick(), "sent")
+        self.assertNotIn(png.MAGIC, self.conn.request.call_args.args[2])
+        with self.assertRaises(ValueError):
+            self.ingest()
+
+    def test_image_ages_independently(self):
+        self.write(make_png())
+        first = state.utc(self.now)
+        self.now += 200
+        self.ingest(captured_at=first)
+        self.now += 110
+        self.assertEqual(self.tick(), "sent")
+        self.assertIn(b"Synthetic completed", self.conn.request.call_args.args[2])
+        self.assertNotIn(png.MAGIC, self.conn.request.call_args.args[2])
+
+    def test_symlink_permissions_oversize_and_corruption(self):
+        self.image.symlink_to(self.home / "reporter.sqlite3")
+        with self.assertRaises(OSError):
+            self.ingest(captured_at=state.utc(self.now))
+        self.image.unlink()
+        for value in (b"X" * (png.LIMIT+1), b"not a png", make_png()[:-1], make_png()+b"tail"):
+            self.write(value)
+            with self.assertRaises(ValueError):
+                self.ingest(captured_at=state.utc(self.now))
+        self.write(make_png())
+        self.image.chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.ingest(captured_at=state.utc(self.now))
+        self.http.assert_not_called()
+
+    def test_png_metadata_and_expansion(self):
+        image = make_png()
+        private = image[:33] + chunk(b"tEXt", b"note\0private") + image[33:]
+        self.assertEqual(png.clean_png(private), image)
+        bad = image[:33] + chunk(b"IDAT", zlib.compress(b"x"*500000)) + image[-12:]
+        with self.assertRaises(ValueError):
+            png.clean_png(bad)
+
+    def test_spool_protection(self):
+        link = self.home.parent / "alias"
+        link.symlink_to(self.home)
+        with self.assertRaises(ValueError):
+            state.connect(link)
+        self.home.chmod(0o755)
+        with self.assertRaises(ValueError):
+            state.connect(self.home)
+
+    def test_missing_token_and_offline_loop(self):
+        del os.environ["DISCORD_BOT_TOKEN"]
+        self.assertEqual(self.tick(True), "preview text")
+        with self.assertRaises(ValueError):
+            self.tick()
+        with patch("time.sleep", side_effect=lambda _: state.control(self.db, "stop")), \
+                patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(main(["--home", str(self.home), "loop", "--dry-run"]), 0)
+        self.http.assert_not_called()
+
+    def test_old_file_with_new_claim_and_duplicate_field(self):
+        self.write(make_png())
+        self.now += 301
+        self.assertEqual(self.ingest(captured_at=state.utc(self.now)), "accepted text")
+        with self.assertRaises(ValueError):
+            state.ingest(self.db, self.home, "demo", b'{"summary":"one","summary":"two"}')
+
+    def test_separate_channels_and_revoke(self):
+        state.control(self.db, "start", "second", channel="3"*18, minutes=20)
+        self.ingest()
+        self.assertEqual(state.tick(self.db, True), {"demo": "preview text", "second": "preview text"})
+        state.control(self.db, "stop", "demo")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM samples").fetchone()[0], 0)
+        self.assertEqual(state.tick(self.db, True), {"second": "preview text"})
+        self.http.assert_not_called()
+
+    def test_repeated_sample_never_reposted_and_no_backfill(self):
+        self.now += 295
+        self.ingest()
+        self.assertEqual(self.tick(), "sent")
+        self.now += 5
+        self.assertEqual(self.tick(), "sent")
+        self.assertNotIn(b"Synthetic completed", self.conn.request.call_args.args[2])
+        self.now += 1200
+        self.assertEqual(self.tick(), "sent")
+        self.assertEqual(self.conn.request.call_count, 3)
+
+    def test_success_after_rate_limit(self):
+        self.response.status = 429
+        self.response.read.return_value = b'{"retry_after":1}'
+        self.assertEqual(self.tick(), "limited")
+        self.response.status = 200
+        self.response.read.return_value = json.dumps({"id": RECEIPT, "channel_id": CHANNEL}).encode()
+        self.now += 3
+        self.assertEqual(self.tick(), "sent")
+        self.assertEqual(self.tick(), "already reserved")
+        self.assertEqual(self.conn.request.call_count, 2)
+
+    def test_explicit_rejection_skips_window(self):
+        self.response.status = 403
+        self.assertEqual(self.tick(), "rejected")
+        self.assertEqual(self.tick(), "already reserved")
+        self.conn.request.assert_called_once()
+
+    def test_delivery_records_pruned_at_seven_days(self):
+        now_slot = self.now // state.WINDOW
+        cutoff = now_slot - 7 * 86400 // state.WINDOW
+        for slot in (cutoff - 1, cutoff, cutoff + 1):
+            self.db.execute("INSERT INTO deliveries VALUES (?,?,?,'sent',1,?,NULL)",
+                            ("demo", CHANNEL, slot, RECEIPT))
+        with state.transaction(self.db):
+            state.cleanup(self.db, self.now)
+        rows = self.db.execute("SELECT slot FROM deliveries ORDER BY slot").fetchall()
+        self.assertEqual([r[0] for r in rows], [cutoff + 1])
+        self.http.assert_not_called()
+
+    def test_concurrent_workers_reserve_only_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        gate = Barrier(2)
+
+        def worker():
+            db = state.connect(self.home)
+            try:
+                gate.wait(timeout=5)
+                return state.tick(db)["demo"]
+            finally:
+                db.close()
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results = list(workers.map(lambda _: worker(), range(2)))
+        self.assertCountEqual(results, ["already reserved", "sent"])
+        self.conn.request.assert_called_once()

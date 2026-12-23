@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+.env
+.env.*
+*.sqlite*
+*.db*
+*.png
+*.log
+.discord-project-reporter/
+spool/
+policy.json
+config.json
+.DS_Store
