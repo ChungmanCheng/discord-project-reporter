@@ -179,9 +179,10 @@ def ingest(db, home, project, raw):
 def cleanup(db, now):
     db.execute("DELETE FROM samples WHERE observed<=? OR project IN "
                "(SELECT project FROM grants WHERE expires<=?)", (now - WINDOW, now))
-    # Historical evidence is explicit at ingestion: observed minus captured >= WINDOW.
-    db.execute("UPDATE samples SET image=NULL WHERE image IS NOT NULL AND "
-               "((observed-captured<? AND captured<=?) OR captured<=?)", (WINDOW, now - WINDOW, now - RETENTION))
+    # A screenshot accepted while fresh can cross the five-minute boundary while
+    # its status is still fresh. Keep it only for that sample and label historical at send.
+    db.execute("UPDATE samples SET image=NULL WHERE image IS NOT NULL AND captured<=?",
+               (now - RETENTION,))
     db.execute("DELETE FROM deliveries WHERE slot<=?", ((now - RETENTION) // WINDOW,))
 
 
@@ -249,8 +250,8 @@ def reserve(db, project, now, dry, expected_routes=None, interval_minutes=5):
             if not seen:
                 content = f"{project} · {utc(observed)}\n{sample['summary']}"
                 if row["images"] and sample["image"]:
-                    historical = sample["observed"] - sample["captured"] >= WINDOW
-                    if 0 <= now - sample["captured"] < (RETENTION if historical else WINDOW):
+                    historical = now - sample["captured"] >= WINDOW
+                    if 0 <= now - sample["captured"] < RETENTION:
                         image = sample["image"]
                         label = "Historical QA screenshot" if historical else "Screenshot"
                         content += f"\n{label} · {utc(sample['captured'])}"

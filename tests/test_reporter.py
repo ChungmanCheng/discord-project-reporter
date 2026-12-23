@@ -201,15 +201,18 @@ class ReporterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ingest()
 
-    def test_image_ages_independently(self):
+    def test_accepted_fresh_image_crossing_boundary_is_historical_at_delivery(self):
         self.write(make_png())
         first = state.utc(self.now)
         self.now += 200
-        self.ingest(captured_at=first)
+        self.assertEqual(self.ingest(captured_at=first), "accepted with image")
         self.now += 110
         self.assertEqual(self.tick(), "sent")
-        self.assertIn(b"Synthetic completed", self.conn.request.call_args.args[2])
-        self.assertNotIn(png.MAGIC, self.conn.request.call_args.args[2])
+        body = self.conn.request.call_args.args[2]
+        self.assertIn(b"Synthetic completed", body)
+        self.assertIn(png.MAGIC, body)
+        self.assertIn(b"Historical QA screenshot", body)
+        self.assertIn(first.encode(), body)
 
     def test_symlink_permissions_oversize_and_corruption(self):
         self.image.symlink_to(self.home / "reporter.sqlite3")
