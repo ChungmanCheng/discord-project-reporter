@@ -55,6 +55,20 @@ class ReporterTests(unittest.TestCase):
     def tick(self, dry=False):
         return state.tick(self.db, dry)["demo"]
 
+    def test_explicit_historical_evidence_is_labeled_and_bounded(self):
+        self.write(make_png())
+        original = state.utc(self.now - 600)
+        self.assertEqual(self.ingest(historical_capture_at=original), "accepted with image")
+        self.assertEqual(self.tick(), "sent")
+        body = self.conn.request.call_args.args[2]
+        self.assertIn(b"Historical QA screenshot", body)
+        self.assertIn(original.encode(), body)
+        self.now += 1
+        for age in (100, state.RETENTION, state.RETENTION + 1):
+            with self.assertRaises(ValueError):
+                self.ingest(historical_capture_at=state.utc(self.now-age))
+        self.assertEqual(self.ingest(captured_at=state.utc(self.now-600)), "accepted text")
+
     def test_default_paused_expiry_and_stopped(self):
         another = state.connect(self.home / "second", create=True)
         try:

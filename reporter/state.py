@@ -142,7 +142,8 @@ def ingest(db, home, project, raw):
         raise ValueError("status too large")
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=distinct_fields)
     if type(data) is not dict or set(data) not in (
-            {"observed_at", "summary"}, {"observed_at", "summary", "captured_at"}):
+            {"observed_at", "summary"}, {"observed_at", "summary", "captured_at"},
+            {"observed_at", "summary", "historical_capture_at"}):
         raise ValueError("invalid fields")
     summary = data["summary"]
     if (not isinstance(summary, str) or not summary.strip() or len(summary) > 850
@@ -150,7 +151,8 @@ def ingest(db, home, project, raw):
             or os.environ.get("DISCORD_BOT_TOKEN") and os.environ["DISCORD_BOT_TOKEN"] in summary):
         raise ValueError("unsafe summary")
     observed = timestamp(data["observed_at"])
-    captured = timestamp(data["captured_at"]) if "captured_at" in data else None
+    historical = "historical_capture_at" in data
+    captured = timestamp(data["historical_capture_at"] if historical else data["captured_at"]) if historical or "captured_at" in data else None
     image = None
     with transaction(db):
         now = int(time.time())
@@ -162,7 +164,11 @@ def ingest(db, home, project, raw):
         if captured is not None:
             if not row["images"] or captured > observed:
                 raise ValueError("image not authorized or future")
-            if captured >= row["since"] and now - captured < WINDOW:
+            if historical:
+                if not WINDOW <= observed - captured or not 0 <= now - captured < RETENTION:
+                    raise ValueError("historical evidence must be five minutes to seven days old")
+                image = png.screenshot(home, project, now - RETENTION + 1, now)
+            elif captured >= row["since"] and now - captured < WINDOW:
                 earliest = max(row["since"], now - WINDOW + 1)
                 image = png.screenshot(home, project, earliest, now)
         db.execute("INSERT OR REPLACE INTO samples VALUES (?,?,?,?,?)",
@@ -173,7 +179,9 @@ def ingest(db, home, project, raw):
 def cleanup(db, now):
     db.execute("DELETE FROM samples WHERE observed<=? OR project IN "
                "(SELECT project FROM grants WHERE expires<=?)", (now - WINDOW, now))
-    db.execute("UPDATE samples SET image=NULL WHERE image IS NOT NULL AND captured<=?", (now - WINDOW,))
+    # Historical evidence is explicit at ingestion: observed minus captured >= WINDOW.
+    db.execute("UPDATE samples SET image=NULL WHERE image IS NOT NULL AND "
+               "((observed-captured<? AND captured<=?) OR captured<=?)", (WINDOW, now - WINDOW, now - RETENTION))
     db.execute("DELETE FROM deliveries WHERE slot<=?", ((now - RETENTION) // WINDOW,))
 
 
@@ -236,9 +244,12 @@ def reserve(db, project, now, dry, expected_routes=None):
                               "AND state IN ('sent','pending','uncertain')", (project, channel, observed)).fetchone()
             if not seen:
                 content = f"{project} · {utc(observed)}\n{sample['summary']}"
-                if row["images"] and sample["image"] and 0 <= now - sample["captured"] < WINDOW:
-                    image = sample["image"]
-                    content += f"\nScreenshot · {utc(sample['captured'])}"
+                if row["images"] and sample["image"]:
+                    historical = sample["observed"] - sample["captured"] >= WINDOW
+                    if 0 <= now - sample["captured"] < (RETENTION if historical else WINDOW):
+                        image = sample["image"]
+                        label = "Historical QA screenshot" if historical else "Screenshot"
+                        content += f"\n{label} · {utc(sample['captured'])}"
             else:
                 observed = None
         if observed is None:
