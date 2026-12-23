@@ -283,6 +283,30 @@ class ReporterTests(unittest.TestCase):
         self.assertEqual([r[0] for r in rows], [cutoff + 1])
         self.http.assert_not_called()
 
+    def test_offline_prune_only_removes_stale_private_spool_pngs(self):
+        old = self.home / "old-project.png"
+        old.write_bytes(make_png()); old.chmod(0o600)
+        os.utime(old, (self.now - state.RETENTION, self.now - state.RETENTION))
+        self.write(make_png())
+        other = self.home / "notes.txt"
+        other.write_text("unrelated")
+        os.utime(other, (self.now - state.RETENTION, self.now - state.RETENTION))
+        outside = Path(self.tmp.name) / "outside.png"
+        outside.write_bytes(make_png()); outside.chmod(0o600)
+        os.utime(outside, (self.now - state.RETENTION, self.now - state.RETENTION))
+        link = self.home / "linked.png"; link.symlink_to(outside)
+        cutoff = (self.now - state.RETENTION) // state.WINDOW
+        self.db.execute("INSERT INTO deliveries VALUES (?,?,?,'sent',1,?,NULL)",
+                        ("demo", CHANNEL, cutoff, RECEIPT))
+        self.assertEqual(state.prune(self.db, self.home, self.now), 1)
+        self.assertFalse(old.exists())
+        self.assertTrue(self.image.exists())
+        self.assertTrue(other.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(outside.exists())
+        self.assertEqual(self.db.execute("SELECT count(*) FROM deliveries").fetchone()[0], 0)
+        self.http.assert_not_called()
+
     def test_concurrent_workers_reserve_only_once(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier

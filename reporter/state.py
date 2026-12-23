@@ -12,6 +12,7 @@ import time
 from . import discord, png
 
 WINDOW = 300
+RETENTION = 7 * 86400
 SLUG = re.compile(r"[a-z][a-z0-9-]{0,39}")
 SCHEMA = """
 CREATE TABLE control (mode TEXT, cooldown INTEGER DEFAULT 0);
@@ -154,7 +155,41 @@ def cleanup(db, now):
     db.execute("DELETE FROM samples WHERE observed<=? OR project IN "
                "(SELECT project FROM grants WHERE expires<=?)", (now - WINDOW, now))
     db.execute("UPDATE samples SET image=NULL WHERE image IS NOT NULL AND captured<=?", (now - WINDOW,))
-    db.execute("DELETE FROM deliveries WHERE slot<=?", ((now - 7 * 86400) // WINDOW,))
+    db.execute("DELETE FROM deliveries WHERE slot<=?", ((now - RETENTION) // WINDOW,))
+
+
+def prune_source_images(home: Path, now: int):
+    """Only stale regular project PNGs in the dedicated reporter spool."""
+    png.check_private(home.lstat(), directory=True)
+    removed = 0
+    for path in home.iterdir():
+        if path.suffix != ".png" or not SLUG.fullmatch(path.stem):
+            continue
+        try:
+            info = path.lstat()
+            png.check_private(info)
+            if info.st_mtime > now - RETENTION:
+                continue
+            # Do not delete an atomically replaced or modified file observed earlier.
+            current = path.lstat()
+            if (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size) != (
+                    current.st_dev, current.st_ino, current.st_mtime_ns, current.st_size):
+                continue
+            png.check_private(current)
+            path.unlink()
+            removed += 1
+        except (FileNotFoundError, ValueError):
+            continue
+    return removed
+
+
+def prune(db, home: Path, now: int | None = None):
+    """Offline retention maintenance, no token, network or post reservation."""
+    if now is None:
+        now = int(time.time())
+    with transaction(db):
+        cleanup(db, now)
+    return prune_source_images(home, now)
 
 
 def reserve(db, project, now, dry):

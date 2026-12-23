@@ -18,6 +18,7 @@ def parser():
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="create a paused, empty private spool")
     commands.add_parser("status", help="inspect consent and last outcomes locally")
+    commands.add_parser("prune", help="clean stale records and old spool PNGs without sending")
     start = commands.add_parser("start", allow_abbrev=False, help="authorize five-minute posts for a project")
     start.add_argument("project")
     start.add_argument("--channel", required=True)
@@ -52,6 +53,9 @@ def run(args):
         elif command == "publish-status":
             emit(state.ingest(db, home, args.project, sys.stdin.buffer.read(8193)))
             return 0
+        elif command == "prune":
+            emit({"stale_pngs_removed": state.prune(db, home)})
+            return 0
         elif command in ("run-once", "loop"):
             if not args.dry_run and not os.environ.get("DISCORD_BOT_TOKEN"):
                 print("Set DISCORD_BOT_TOKEN for delivery, or use --dry-run.", file=sys.stderr)
@@ -60,6 +64,8 @@ def run(args):
                 if db.execute("SELECT mode FROM control").fetchone()[0] == "stopped":
                     emit("stopped")
                     return 0
+                if not args.dry_run:
+                    state.prune_source_images(home, int(time.time()))
                 results = state.tick(db, args.dry_run)
                 if command == "run-once":
                     emit(results)
