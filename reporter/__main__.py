@@ -24,7 +24,7 @@ def parser():
     configure.add_argument("--minutes", type=int, required=True)
     configure.add_argument("--confirm-private", action="store_true", required=True)
     configure.add_argument("--screenshots", action="store_true")
-    start = commands.add_parser("start", allow_abbrev=False, help="authorize five-minute posts for a project")
+    start = commands.add_parser("start", allow_abbrev=False, help="authorize recurring posts for a project")
     start.add_argument("project")
     start.add_argument("--channel", required=True)
     start.add_argument("--minutes", type=int, required=True, help="5 to 10080 minutes")
@@ -68,7 +68,8 @@ def run(args):
             emit(state.ingest(db, home, args.project, sys.stdin.buffer.read(8193)))
             return 0
         elif command == "prune":
-            emit({"stale_pngs_removed": state.prune(db, home)})
+            emit({"stale_pngs_removed": state.prune(
+                db, home, interval_minutes=config.interval_minutes(values) if args.env_file else None)})
             return 0
         elif command in ("run-once", "loop"):
             if not args.dry_run and not os.environ.get("DISCORD_BOT_TOKEN"):

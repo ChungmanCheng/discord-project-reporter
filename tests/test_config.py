@@ -34,6 +34,23 @@ class ConfigTests(unittest.TestCase):
             with closing(state.connect(self.home)) as db:
                 self.assertEqual(state.reserve(db,'alpha-game',int(__import__('time').time()),True,{'alpha-game':'3'*18}),'blocked')
             http.assert_not_called()
+    def test_prune_uses_explicit_schedule_without_delivery(self):
+        with patch('http.client.HTTPSConnection') as http, patch('time.time', return_value=1800000000):
+            self.assertEqual(self.cli('init'),0)
+            self.assertEqual(self.cli('--env-file',str(self.env),'configure','--minutes','60','--confirm-private'),0)
+            with closing(state.connect(self.home)) as db:
+                state.ingest(db,self.home,'alpha-game',
+                    b'{"observed_at":"2027-01-15T08:00:00Z","summary":"Synthetic sample"}')
+            with patch('time.time',return_value=1800000301):
+                self.assertEqual(self.cli('--env-file',str(self.env),'prune'),0)
+                with closing(state.connect(self.home)) as db:
+                    self.assertIsNotNone(db.execute("SELECT * FROM samples").fetchone())
+                self.env.write_text(self.env.read_text().replace('MINUTES=15','MINUTES=5'))
+                self.assertEqual(self.cli('--env-file',str(self.env),'prune'),0)
+                with closing(state.connect(self.home)) as db:
+                    self.assertIsNone(db.execute("SELECT * FROM samples").fetchone())
+            http.assert_not_called()
+
     def test_literal_and_private(self):
         for raw in ('DISCORD_BOT_TOKEN=$(whoami)','DISCORD_CHANNEL_X=123;echo hi','DISCORD_CHANNEL_X=111111111111111111\nDISCORD_CHANNEL_X=222222222222222222','OTHER=123'):
             self.env.write_text(raw)

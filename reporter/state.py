@@ -12,6 +12,7 @@ import time
 from . import discord, png
 
 WINDOW = 300
+INTERVAL_MINUTES = (5, 10, 15, 30, 60)
 RETENTION = 7 * 86400
 SLUG = re.compile(r"[a-z][a-z0-9-]{0,39}")
 SCHEMA = """
@@ -176,11 +177,29 @@ def ingest(db, home, project, raw):
     return "accepted with image" if image else "accepted text"
 
 
-def cleanup(db, now):
-    db.execute("DELETE FROM samples WHERE observed<=? OR project IN "
-               "(SELECT project FROM grants WHERE expires<=?)", (now - WINDOW, now))
-    # A screenshot accepted while fresh can cross the five-minute boundary while
-    # its status is still fresh. Keep it only for that sample and label historical at send.
+def cadence_seconds(interval_minutes):
+    if interval_minutes not in INTERVAL_MINUTES:
+        raise ValueError("unsupported interval")
+    return interval_minutes * 60
+
+
+def cleanup(db, now, interval_minutes=5):
+    cadence = cadence_seconds(interval_minutes)
+    # Intake freshness is always five minutes. An accepted, undelivered sample
+    # can wait for its configured posting boundary without becoming a new
+    # observation. Keep terminally consumed samples at most the original window;
+    # a pending reservation may still receive a definite rate-limit response.
+    db.execute(
+        """DELETE FROM samples WHERE observed<=? OR project IN
+           (SELECT project FROM grants WHERE expires<=?)
+           OR (observed<=? AND EXISTS (
+               SELECT 1 FROM deliveries d JOIN grants g
+                   ON g.project=d.project AND g.channel=d.channel
+               WHERE d.project=samples.project AND d.observed=samples.observed
+                   AND d.state IN ('sent','uncertain')
+           ))""", (now - cadence, now, now - WINDOW))
+    # A screenshot accepted while fresh can cross the five-minute boundary
+    # before the reporting slot. Keep its original timestamp, label historical.
     db.execute("UPDATE samples SET image=NULL WHERE image IS NOT NULL AND captured<=?",
                (now - RETENTION,))
     db.execute("DELETE FROM deliveries WHERE slot<=?", ((now - RETENTION) // WINDOW,))
@@ -211,17 +230,20 @@ def prune_source_images(home: Path, now: int):
     return removed
 
 
-def prune(db, home: Path, now: int | None = None):
+def prune(db, home: Path, now: int | None = None, interval_minutes=None):
     """Offline retention maintenance, no token, network or post reservation."""
     if now is None:
         now = int(time.time())
+    # Without the schedule configuration, do not delete a queued longer-slot
+    # sample prematurely; still always enforce the maximum bounded cadence.
     with transaction(db):
-        cleanup(db, now)
+        cleanup(db, now, max(INTERVAL_MINUTES) if interval_minutes is None else interval_minutes)
     return prune_source_images(home, now)
 
 
 def reserve(db, project, now, dry, expected_routes=None, interval_minutes=5):
     """Commit a durable reservation before making any network call."""
+    cadence = cadence_seconds(interval_minutes)
     with transaction(db):
         mode, cooldown = db.execute("SELECT * FROM control").fetchone()
         row = db.execute("SELECT * FROM grants WHERE project=?", (project,)).fetchone()
@@ -230,10 +252,7 @@ def reserve(db, project, now, dry, expected_routes=None, interval_minutes=5):
         channel = row["channel"]
         if expected_routes is not None and expected_routes.get(project) != channel:
             return "blocked"
-        if interval_minutes not in (5, 10, 15, 30, 60):
-            raise ValueError("unsupported interval")
         # Slot remains expressed in five-minute UTC units for existing ledger retention.
-        cadence = interval_minutes * 60
         key = (project, channel, (now // cadence) * (cadence // WINDOW))
         prior = db.execute("SELECT state, attempts FROM deliveries WHERE project=? AND channel=? AND slot=?",
                            key).fetchone()
@@ -243,7 +262,7 @@ def reserve(db, project, now, dry, expected_routes=None, interval_minutes=5):
             return "cooldown"
         sample = db.execute("SELECT * FROM samples WHERE project=?", (project,)).fetchone()
         image = observed = None
-        if sample and 0 <= now - sample["observed"] < WINDOW:
+        if sample and 0 <= now - sample["observed"] < cadence:
             observed = sample["observed"]
             seen = db.execute("SELECT 1 FROM deliveries WHERE project=? AND channel=? AND observed=? "
                               "AND state IN ('sent','pending','uncertain')", (project, channel, observed)).fetchone()
@@ -274,7 +293,7 @@ def tick(db, dry=False, expected_routes=None, interval_minutes=5):
         raise ValueError("token required")
     if not dry:
         with transaction(db):
-            cleanup(db, int(time.time()))
+            cleanup(db, int(time.time()), interval_minutes)
     results = {}
     for project, in db.execute("SELECT project FROM grants ORDER BY project").fetchall():
         item = reserve(db, project, int(time.time()), dry, expected_routes, interval_minutes)

@@ -67,6 +67,189 @@ class ReporterTests(unittest.TestCase):
         self.assertEqual(slots, [6000000,6000003])
         self.assertEqual(self.http.call_count, 2)
 
+    def test_accepted_status_survives_until_fifteen_minute_boundary(self):
+        self.now = state.timestamp("2026-12-26T13:00:00Z")
+        self.start()
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.now = state.timestamp("2026-12-26T13:09:42Z")
+        self.write(make_png())
+        original = state.utc(self.now)
+        self.assertEqual(self.ingest(captured_at=original), "accepted with image")
+        self.now += 300
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "already reserved")
+        self.now = state.timestamp("2026-12-26T13:15:00Z")
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        body = self.conn.request.call_args.args[2]
+        self.assertIn(b"Synthetic completed step", body)
+        self.assertIn(original.encode(), body)
+        self.assertIn(b"Historical QA screenshot", body)
+        self.assertNotIn(b"No new status", body)
+
+    def test_exact_delivery_cadence_cutoff_and_intake_unchanged(self):
+        self.now = state.timestamp("2026-12-26T13:00:00Z")
+        self.start()
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.ingest()
+        self.now += 300
+        with self.assertRaises(ValueError):
+            self.ingest(observed_at=state.utc(self.now - 300))
+        self.now += 599
+        self.assertEqual(state.reserve(self.db, "demo", self.now, True, interval_minutes=15),
+                         "already reserved")
+        # A sample aged exactly 900 seconds is stale at the next slot.
+        self.now += 1
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.assertIn(b"No new status", self.conn.request.call_args.args[2])
+
+    def test_fifteen_minute_near_cutoff_and_five_minute_default(self):
+        self.now = state.timestamp("2026-12-26T13:00:00Z")
+        self.start()
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.now += 1
+        self.ingest()
+        self.now += 899
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.assertIn(b"Synthetic completed step", self.conn.request.call_args.args[2])
+        self.now += 900
+        self.start()
+        self.assertEqual(self.tick(), "sent")
+        self.ingest()
+        self.now += 300
+        self.assertEqual(self.tick(), "sent")
+        self.assertIn(b"No new status", self.conn.request.call_args.args[2])
+
+    def test_same_accepted_status_never_resent_across_long_slots(self):
+        self.now = state.timestamp("2026-12-26T13:14:59Z")
+        self.start()
+        self.ingest()
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.now += 1
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.assertIn(b"No new status", self.conn.request.call_args.args[2])
+        self.assertNotIn(b"Synthetic completed step", self.conn.request.call_args.args[2])
+        self.now += 300
+        with state.transaction(self.db):
+            state.cleanup(self.db, self.now, 15)
+        self.assertIsNone(self.db.execute("SELECT observed FROM samples").fetchone())
+
+    def test_uncertain_and_pending_long_slot_are_never_resent(self):
+        self.now = state.timestamp("2026-12-26T13:14:58Z")
+        self.start()
+        self.ingest()
+        self.conn.request.side_effect = TimeoutError("synthetic")
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "uncertain")
+        self.conn.request.side_effect = None
+        self.now += 2
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.assertIn(b"No new status", self.conn.request.call_args.args[2])
+        self.now = state.timestamp("2026-12-26T13:44:59Z")
+        self.start()
+        self.ingest()
+        self.assertIsInstance(state.reserve(self.db, "demo", self.now, False, interval_minutes=15), tuple)
+        self.now += 1
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.assertIn(b"No new status", self.conn.request.call_args.args[2])
+
+    def test_limited_retry_same_slot_can_use_accepted_long_cadence(self):
+        self.now = state.timestamp("2026-12-26T13:00:00Z")
+        self.start()
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.now = state.timestamp("2026-12-26T13:09:59Z")
+        self.ingest()
+        self.now = state.timestamp("2026-12-26T13:15:00Z")
+        self.response.status = 429
+        self.response.getheader.return_value = "2"
+        self.response.read.return_value = b'{"retry_after": 3}'
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "limited")
+        before = json.loads(self.conn.request.call_args.args[2])
+        self.now += 5
+        self.response.status = 200
+        self.response.read.return_value = json.dumps({"id": RECEIPT, "channel_id": CHANNEL}).encode()
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        after = json.loads(self.conn.request.call_args.args[2])
+        self.assertEqual(before["nonce"], after["nonce"])
+        self.assertIn("Synthetic completed step", after["content"])
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "already reserved")
+
+    def test_long_cadence_preserves_capture_retention_and_prune_config(self):
+        self.now = state.timestamp("2026-12-26T13:09:42Z")
+        self.start()
+        self.write(make_png())
+        self.ingest(historical_capture_at=state.utc(self.now - state.RETENTION + 100))
+        self.now += 318
+        state.prune(self.db, self.home, self.now, 15)
+        row = self.db.execute("SELECT * FROM samples").fetchone()
+        self.assertIsNotNone(row)
+        self.assertIsNone(row["image"])
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.assertIn(b"Synthetic completed step", self.conn.request.call_args.args[2])
+        self.assertNotIn(b"Historical QA screenshot", self.conn.request.call_args.args[2])
+        self.start()
+        self.ingest()
+        self.now += 300
+        state.prune(self.db, self.home, self.now)  # unknown config: bounded max
+        self.assertIsNotNone(self.db.execute("SELECT * FROM samples").fetchone())
+        state.prune(self.db, self.home, self.now, 5)
+        self.assertIsNone(self.db.execute("SELECT * FROM samples").fetchone())
+
+    def test_long_wait_does_not_bypass_pause_expiry_route_or_image_consent(self):
+        self.now = state.timestamp("2026-12-26T13:09:42Z")
+        self.start(minutes=5)
+        self.ingest()
+        self.now += 318
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "disabled")
+        self.assertIsNone(self.db.execute("SELECT * FROM samples").fetchone())
+        self.start()
+        self.write(make_png())
+        self.ingest(captured_at=state.utc(self.now))
+        self.now += 301
+        state.control(self.db, "pause", "demo")
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "disabled")
+        state.control(self.db, "resume", "demo")
+        self.assertEqual(state.tick(self.db, expected_routes={"demo": "3"*18},
+                                    interval_minutes=15)["demo"], "blocked")
+        self.http.assert_not_called()
+        # Reauthorization clears the sample; no old image can follow a changed grant.
+        self.start(images=False)
+        self.assertIsNone(self.db.execute("SELECT * FROM samples").fetchone())
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.assertNotIn(png.MAGIC,self.conn.request.call_args.args[2])
+        self.assertIn(b"No new status",self.conn.request.call_args.args[2])
+
+    def test_offline_prune_before_fifteen_minute_slot_preserves_actual_times(self):
+        self.now = state.timestamp("2026-12-26T13:00:00Z")
+        self.start()
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.now = state.timestamp("2026-12-26T13:09:40Z")
+        self.write(make_png())
+        captured = state.utc(self.now)
+        observed = "2026-12-26T13:09:42Z"
+        self.now = state.timestamp("2026-12-26T13:10:00Z")
+        self.assertEqual(self.ingest(captured_at=captured, observed_at=observed), "accepted with image")
+        self.now = state.timestamp("2026-12-26T13:14:59Z")
+        env_file = Path(self.tmp.name) / "schedule.env"
+        env_file.write_text("DISCORD_REPORT_INTERVAL_MINUTES=15\n")
+        env_file.chmod(0o600)
+        with patch.dict(os.environ, {}, clear=True), patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(main(["--home", str(self.home), "prune"]), 0)
+            self.assertEqual(main(["--home", str(self.home), "--env-file", str(env_file), "prune"]), 0)
+        self.conn.request.assert_called_once()
+        self.assertIsNotNone(self.db.execute("SELECT observed FROM samples").fetchone())
+        self.now += 1
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        body = self.conn.request.call_args.args[2]
+        self.assertIn(observed.encode(), body)
+        self.assertIn(b"Historical QA screenshot", body)
+        self.assertIn(captured.encode(), body)
+        self.assertIn(b"Synthetic completed step", body)
+        self.assertIn(png.MAGIC, body)
+        self.assertEqual(self.conn.request.call_count, 2)
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "already reserved")
+        self.now += 900
+        self.assertEqual(state.tick(self.db, interval_minutes=15)["demo"], "sent")
+        self.assertIn(b"No new status", self.conn.request.call_args.args[2])
+        self.assertNotIn(observed.encode(), self.conn.request.call_args.args[2])
+
     def test_explicit_historical_evidence_is_labeled_and_bounded(self):
         self.write(make_png())
         original = state.utc(self.now - 600)
