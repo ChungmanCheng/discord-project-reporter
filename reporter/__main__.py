@@ -46,7 +46,7 @@ def parser():
     chat = commands.add_parser("chat-owner-enable", help="authorize a verified private owner-only conversation")
     chat.add_argument("--minutes", type=int, required=True)
     chat.add_argument("--confirm-private", action="store_true", required=True)
-    for verb in ("chat-owner-status","chat-owner-disable","chat-owner-poll","chat-owner-reply","chat-owner-forward","chat-owner-prune"):
+    for verb in ("chat-owner-status","chat-owner-disable","chat-owner-poll","chat-owner-reply","chat-owner-forward","chat-owner-answer-forwarded","chat-owner-prune"):
         commands.add_parser(verb)
     for verb in ("run-once", "loop"):
         cmd = commands.add_parser(verb)
@@ -78,8 +78,8 @@ def run(args):
             conversation.enable(home,ids,token,args.minutes); emit(conversation.status(home)); return 0
         if command == "chat-owner-poll":
             emit(conversation.poll(home,ids,token)); return 0
-        if command in ("chat-owner-reply","chat-owner-forward"):
-            fn=conversation.reply if command=="chat-owner-reply" else conversation.forward
+        if command in ("chat-owner-reply","chat-owner-forward","chat-owner-answer-forwarded"):
+            fn={"chat-owner-reply":conversation.reply,"chat-owner-forward":conversation.forward,"chat-owner-answer-forwarded":conversation.answer_forwarded}[command]
             result=fn(home,ids,token,sys.stdin.buffer.read(conversation.MAX_INPUT+1));emit(result)
             return int(result["status"] not in ("sent","already handled"))
         raise ValueError("unknown conversation command")

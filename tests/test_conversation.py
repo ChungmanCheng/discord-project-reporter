@@ -46,6 +46,26 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(self.forward()['status'],'sent');self.assertEqual(self.send.call_count,1)
         self.assertEqual(self.forward('changed')['status'],'conflict')
         self.assertNotIn(b'Synthetic owner text',(self.home/c.DB).read_bytes())
+    def test_answer_forwarded_is_plain_referenced_and_no_inbound_cursor_skip(self):
+        self.forward()
+        before=c.status(self.home)['cursor']
+        self.get.return_value={'id':RECEIPT,'channel_id':IDS[0],'author':{'id':IDS[3]}}
+        data=json.dumps({'source_id':'owner-id','bubbles':['Plain answer','Second']}).encode()
+        self.assertEqual(c.answer_forwarded(self.home,IDS,TOKEN,data),{'status':'sent','sent':2})
+        self.assertEqual(self.send.call_args.args[1],'Second')
+        self.assertEqual(self.send.call_args.kwargs['reply_to'],RECEIPT)
+        self.assertEqual(c.status(self.home)['cursor'],before)
+        calls=self.send.call_count
+        self.assertEqual(c.answer_forwarded(self.home,IDS,TOKEN,data)['status'],'sent')
+        self.assertEqual(self.send.call_count,calls)
+        with self.assertRaises(ValueError):c.answer_forwarded(self.home,IDS,TOKEN,json.dumps({'source_id':'unverified','bubbles':['No']}).encode())
+    def test_answer_forwarded_refuses_other_bot_message(self):
+        self.forward()
+        self.get.return_value={'id':RECEIPT,'channel_id':IDS[0],'author':{'id':OTHER}}
+        with self.assertRaises(ValueError):
+            c.answer_forwarded(self.home,IDS,TOKEN,json.dumps({'source_id':'owner-id','bubbles':['No']}).encode())
+        self.assertEqual(self.send.call_count,1)
+
     def test_pause_separate_from_legacy_mirror(self):
         c.disable(self.home);self.assertFalse(c.status(self.home)['enabled'])
         with self.assertRaises(ValueError): self.forward()

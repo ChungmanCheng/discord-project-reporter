@@ -132,7 +132,7 @@ def chunks(text):
     if part:result.append(''.join(part))
     return result
 
-def deliver(home,ids,token,source,created,bubbles,reply_to=None):
+def deliver(home,ids,token,source,created,bubbles,reply_to=None,advance_cursor=True):
     verify(ids,token); prune(home)
     digest=hashlib.sha256(json.dumps(bubbles,ensure_ascii=False).encode()).hexdigest()
     key=hashlib.sha256(source.encode()).hexdigest()
@@ -143,7 +143,7 @@ def deliver(home,ids,token,source,created,bubbles,reply_to=None):
             old=db.execute('SELECT * FROM events WHERE source=?',(key,)).fetchone()
             if old and (old['digest'],old['created'],old['count'])!=(digest,created,len(bubbles)): return {'status':'conflict','sent':0}
             if not old:
-                if reply_to and int(reply_to)<=int(g['cursor']): return {'status':'already handled','sent':0}
+                if reply_to and advance_cursor and int(reply_to)<=int(g['cursor']): return {'status':'already handled','sent':0}
                 db.execute('INSERT INTO events VALUES (?,?,?,?)',(key,digest,created,len(bubbles)))
         sent=0
         for i,text in enumerate(bubbles):
@@ -162,7 +162,7 @@ def deliver(home,ids,token,source,created,bubbles,reply_to=None):
                 db.execute('UPDATE parts SET status=?,receipt=? WHERE source=? AND part=?',(outcome,detail if outcome=='sent' else None,key,i))
             if outcome!='sent':return {'status':outcome,'sent':sent}
             sent+=1
-        if reply_to:
+        if reply_to and advance_cursor:
             with state.transaction(db):
                 g=active(db,ids)
                 if int(g['cursor'])<int(reply_to): db.execute('UPDATE grant SET cursor=?',(reply_to,))
@@ -197,3 +197,27 @@ def forward(home,ids,token,raw):
     bubbles=[label+' (ChatGPT)\n'+part for part in chunks(text)]
     if len(bubbles)>12:raise ValueError('message too long')
     return deliver(home,ids,token,'chatgpt-owner:'+source,state.timestamp(d['created_at']),bubbles)
+
+
+def answer_forwarded(home,ids,token,raw):
+    """Answer only an already confirmed, authenticated owner-forwarded source."""
+    d=parse(raw,('source_id','bubbles'))
+    source=d['source_id']
+    if not isinstance(source,str) or not mirror.SOURCE.fullmatch(source):raise ValueError('invalid source')
+    if not isinstance(d['bubbles'],list) or not 1<=len(d['bubbles'])<=8:raise ValueError('invalid bubbles')
+    bubbles=[piece for text in d['bubbles'] for piece in chunks(validated_text(text,token))]
+    if len(bubbles)>12:raise ValueError('reply too long')
+    verify(ids,token)
+    key=hashlib.sha256(('chatgpt-owner:'+source).encode()).hexdigest()
+    with closing(connect(home)) as db:
+        active(db,ids)
+        origin=db.execute('SELECT * FROM events WHERE source=?',(key,)).fetchone()
+        if not origin: raise ValueError('unverified forwarded source')
+        parts=db.execute('SELECT * FROM parts WHERE source=? ORDER BY part',(key,)).fetchall()
+        if len(parts)!=origin['count'] or not all(p['status']=='sent' and discord.CHANNEL.fullmatch(p['receipt'] or '') for p in parts):
+            raise ValueError('forwarding not confirmed')
+        receipt=parts[-1]['receipt']; created=origin['created']
+    original=get('/channels/'+ids[0]+'/messages/'+receipt,token)
+    if original.get('id')!=receipt or original.get('channel_id')!=ids[0] or original.get('author',{}).get('id')!=ids[3]:
+        raise ValueError('forwarded source mismatch')
+    return deliver(home,ids,token,'chatgpt-answer:'+source,created,bubbles,reply_to=receipt,advance_cursor=False)

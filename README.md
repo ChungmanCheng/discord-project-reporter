@@ -207,3 +207,11 @@ retried once with identical content. `chat-owner-disable` immediately disables
 this grant without affecting project reports. The legacy chat mirror remains
 a separate opt-in command and can stay disabled. Polling cadence and reply
 generation depend on the authorized external consumer, not this transport.
+
+If the owner explicitly requests an answer to a verified forwarded conversation
+message, use `chat-owner-answer-forwarded` with the original external
+`source_id` and `bubbles` JSON. It checks the local confirmed receipt and
+bot identity, replies to that exact forwarded message with plain, unprefixed
+text, and never advances the native Discord owner-message cursor. The consuming
+assistant should reuse the actual answer from the authorized source conversation
+where appropriate and never repeat side effects or treat bot messages as triggers.
