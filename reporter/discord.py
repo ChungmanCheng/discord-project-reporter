@@ -9,9 +9,14 @@ CHANNEL = re.compile(r"[1-9][0-9]{16,19}")
 HOST = "discord.com"
 
 
-def encode(content, nonce, image):
+def encode(content, nonce, image, reply_to=None, channel=None):
     payload = {"content": content, "allowed_mentions": {"parse": []},
                "nonce": nonce, "enforce_nonce": True, "flags": 4}
+    if reply_to is not None:
+        if not CHANNEL.fullmatch(reply_to) or not CHANNEL.fullmatch(channel or ""):
+            raise ValueError("invalid reply reference")
+        payload["message_reference"] = {"message_id": reply_to, "channel_id": channel, "fail_if_not_exists": True}
+        payload["allowed_mentions"]["replied_user"] = False
     if image is None:
         return "application/json", json.dumps(payload).encode()
     payload["attachments"] = [{"id": 0, "filename": "report.png"}]
@@ -42,10 +47,10 @@ def retry_delay(header, body):
     return max(1, math.ceil(max(waits, default=60)))
 
 
-def send(channel, content, nonce, image, token):
+def send(channel, content, nonce, image, token, reply_to=None):
     if not CHANNEL.fullmatch(channel) or not token or token in content:
         return "blocked", None
-    mime, data = encode(content, nonce, image)
+    mime, data = encode(content, nonce, image, reply_to, channel)
     headers = {"Authorization": "Bot " + token, "Content-Type": mime,
                "User-Agent": "DiscordBot (https://docs.discord.com/developers/resources/message, 0.1.0)"}
     conn = http.client.HTTPSConnection(HOST, timeout=10)
@@ -60,7 +65,8 @@ def send(channel, content, nonce, image, token):
         if response.status == 200:
             receipt = json.loads(body)
             if (isinstance(receipt, dict) and receipt.get("channel_id") == channel
-                    and isinstance(receipt.get("id"), str) and CHANNEL.fullmatch(receipt["id"])):
+                    and isinstance(receipt.get("id"), str) and CHANNEL.fullmatch(receipt["id"])
+                    and (reply_to is None or receipt.get("message_reference", {}).get("message_id") == reply_to)):
                 return "sent", receipt["id"]
         return "uncertain", None
     finally:

@@ -1,0 +1,73 @@
+"""Owner-only bridge: fake IDs, synthetic texts, offline transport."""
+import json, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
+from contextlib import closing
+from reporter import config, conversation as c, discord, state, mirror
+
+IDS=('1'*18,'2'*18,'3'*18,'4'*18); TOKEN='synthetic-test-token'; OTHER='5'*18; RECEIPT='6'*18
+class ConversationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.home=Path(self.tmp.name).resolve()/'spool'
+        state.connect(self.home,create=True).close()
+        self.now=1800000000
+        self.timer=patch('time.time',side_effect=lambda:self.now);self.timer.start();self.addCleanup(self.timer.stop)
+        self.ver=patch('reporter.conversation.verify');self.verify=self.ver.start();self.addCleanup(self.ver.stop)
+        self.s=patch('reporter.discord.send',return_value=('sent',RECEIPT));self.send=self.s.start();self.addCleanup(self.s.stop)
+        self.g=patch('reporter.conversation.get');self.get=self.g.start();self.addCleanup(self.g.stop)
+        c.enable(self.home,IDS,TOKEN,60)
+        self.now+=10
+    def msg(self,n=1,author=IDS[2],bot=False,text='Hello'):
+        source=str(((int((self.now-1)*1000)-c.EPOCH)<<22)+n)
+        return {'id':source,'channel_id':IDS[0],'author':{'id':author,'bot':bot},'type':0,'content':text,'timestamp':state.utc(self.now-1),'attachments':[]}
+    def incoming(self,msg,bubbles=None):
+        self.get.return_value=msg
+        return c.reply(self.home,IDS,TOKEN,json.dumps({'source_id':msg['id'],'bubbles':bubbles or ['Hello back','Separate bubble']}).encode())
+    def forward(self,text='Synthetic owner text',source='owner-id'):
+        return c.forward(self.home,IDS,TOKEN,json.dumps({'source_id':source,'text':text,'created_at':state.utc(self.now),'label':'Owner'}).encode())
+    def test_owner_poll_filters_bots_other_users_and_prior(self):
+        good=self.msg(1); self.get.return_value=[self.msg(3,OTHER),self.msg(2,IDS[3],True),good]
+        self.assertEqual([x['source_id'] for x in c.poll(self.home,IDS,TOKEN)],[good['id']])
+        self.send.assert_not_called()
+    def test_each_bubble_replies_to_exact_owner_message_once(self):
+        m=self.msg();r=self.incoming(m);self.assertEqual(r,{'status':'sent','sent':2})
+        self.assertEqual(self.send.call_count,2); self.assertEqual(self.send.call_args.kwargs['reply_to'],m['id'])
+        self.assertEqual(self.incoming(m)['status'],'already handled');self.assertEqual(self.send.call_count,2)
+        self.assertNotIn(b'Hello back',(self.home/c.DB).read_bytes())
+    def test_other_user_and_bot_do_not_trigger(self):
+        for m in (self.msg(author=OTHER),self.msg(author=IDS[2],bot=True)):
+            with self.assertRaises(ValueError):self.incoming(m)
+        self.send.assert_not_called()
+    def test_forward_is_attributed_no_reply_and_deduplicated(self):
+        self.assertEqual(self.forward()['status'],'sent')
+        self.assertEqual(self.send.call_args.args[1],'Owner (ChatGPT)\nSynthetic owner text')
+        self.assertIsNone(self.send.call_args.kwargs['reply_to'])
+        self.assertEqual(self.forward()['status'],'sent');self.assertEqual(self.send.call_count,1)
+        self.assertEqual(self.forward('changed')['status'],'conflict')
+        self.assertNotIn(b'Synthetic owner text',(self.home/c.DB).read_bytes())
+    def test_pause_separate_from_legacy_mirror(self):
+        c.disable(self.home);self.assertFalse(c.status(self.home)['enabled'])
+        with self.assertRaises(ValueError): self.forward()
+        self.send.assert_not_called();self.assertFalse(mirror.status(self.home)['enabled'])
+    def test_uncertain_partial_never_replayed(self):
+        m=self.msg();self.send.side_effect=[('sent',RECEIPT),TimeoutError()]
+        self.assertEqual(self.incoming(m),{'status':'uncertain','sent':1})
+        self.assertEqual(self.incoming(m),{'status':'uncertain','sent':1})
+        self.assertEqual(self.send.call_count,2)
+    def test_only_safe_text(self):
+        for txt in (TOKEN,'-----BEGIN PRIVATE KEY-----','bad\x00text'):
+            with self.assertRaises(ValueError):self.forward(txt)
+        self.send.assert_not_called()
+    def test_prunes_seven_days(self):
+        self.forward();self.now+=state.RETENTION+1;c.prune(self.home)
+        with closing(c.connect(self.home)) as db:self.assertEqual(db.execute('SELECT count(*) FROM events').fetchone()[0],0)
+    def test_reply_payload_disables_mentions_and_has_reference(self):
+        m=self.msg();payload=json.loads(discord.encode('@everyone','nonce',None,m['id'],IDS[0])[1])
+        self.assertEqual(payload['message_reference']['message_id'],m['id'])
+        self.assertEqual(payload['allowed_mentions'],{'parse':[],'replied_user':False})
+    def test_config_keys_not_project_routes(self):
+        values={**dict(zip(config.CHAT_KEYS,IDS)),'DISCORD_CHANNEL_SAMPLE':OTHER,'DISCORD_BOT_TOKEN':TOKEN}
+        self.assertEqual(config.routes(values),{'sample':OTHER});self.assertEqual(c.settings(values),(IDS,TOKEN))
+
+if __name__=='__main__':unittest.main()

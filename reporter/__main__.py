@@ -9,7 +9,7 @@ import sys
 import time
 import zlib
 
-from . import config, mirror, state
+from . import config, conversation, mirror, state
 
 
 def parser():
@@ -43,6 +43,11 @@ def parser():
     commands.add_parser("chat-mirror-status", help="inspect chat relay grant and receipt counts")
     commands.add_parser("chat-mirror-send", help="mirror a single authorized visible text reply from stdin")
     commands.add_parser("chat-mirror-prune", help="prune expired relay receipts without sending")
+    chat = commands.add_parser("chat-owner-enable", help="authorize a verified private owner-only conversation")
+    chat.add_argument("--minutes", type=int, required=True)
+    chat.add_argument("--confirm-private", action="store_true", required=True)
+    for verb in ("chat-owner-status","chat-owner-disable","chat-owner-poll","chat-owner-reply","chat-owner-forward","chat-owner-prune"):
+        commands.add_parser(verb)
     for verb in ("run-once", "loop"):
         cmd = commands.add_parser(verb)
         cmd.add_argument("--dry-run", action="store_true", help="offline summary without reserving windows")
@@ -61,6 +66,23 @@ def run(args):
         if values.get("DISCORD_BOT_TOKEN"):
             os.environ["DISCORD_BOT_TOKEN"] = values["DISCORD_BOT_TOKEN"]
     home = args.home.absolute()
+    if command.startswith("chat-owner-"):
+        if command == "chat-owner-status":
+            emit(conversation.status(home)); return 0
+        if command == "chat-owner-disable":
+            conversation.disable(home); emit(conversation.status(home)); return 0
+        if command == "chat-owner-prune":
+            conversation.prune(home); return 0
+        ids, token = conversation.settings(values)
+        if command == "chat-owner-enable":
+            conversation.enable(home,ids,token,args.minutes); emit(conversation.status(home)); return 0
+        if command == "chat-owner-poll":
+            emit(conversation.poll(home,ids,token)); return 0
+        if command in ("chat-owner-reply","chat-owner-forward"):
+            fn=conversation.reply if command=="chat-owner-reply" else conversation.forward
+            result=fn(home,ids,token,sys.stdin.buffer.read(conversation.MAX_INPUT+1));emit(result)
+            return int(result["status"] not in ("sent","already handled"))
+        raise ValueError("unknown conversation command")
     if command.startswith("chat-mirror-"):
         if command == "chat-mirror-status":
             emit(mirror.status(home))
@@ -101,6 +123,7 @@ def run(args):
             return 0
         elif command == "prune":
             mirror.prune_if_present(home)
+            conversation.prune(home)
             emit({"stale_pngs_removed": state.prune(
                 db, home, interval_minutes=config.interval_minutes(values) if args.env_file else None)})
             return 0
@@ -119,6 +142,7 @@ def run(args):
                     if now >= next_mirror_prune:
                         try:
                             mirror.prune_if_present(home)
+                            conversation.prune(home)
                         except (OSError, ValueError, sqlite3.Error):
                             # A broken optional relay must not stop project reports.
                             print("Chat mirror retention check failed.", file=sys.stderr)

@@ -160,3 +160,50 @@ This is a **separate opt-in text relay** for replies already emitted by a truste
    ```
 
    Delivery records are retained no more than seven days by the existing reporter loop or explicit prune. Re-enable with `chat-mirror-enable` only after renewing owner consent and confirming the same private audience. A new or expired grant will never backfill old messages. The independent mirror stays disabled until enabled; a normal project pause is independent of the mirror, so use `chat-mirror-disable` to stop it explicitly. The relay is a delivery primitive, not a scheduling or ChatGPT API: a trusted producer must invoke it for each new reply, and delivery is subject to that producer's cadence and connectivity.
+
+### Optional private owner-only conversation
+
+This transport is separate from project reports and the optional chat mirror.
+It does not run an AI or impersonate a user. An authorized external consumer
+polls owner-authored text in one explicitly private guild channel, writes a
+reply per source message, and may forward independently verified owner messages
+from another authorized chat with clear attribution. The consumer must perform
+its own authorization and sensitive-content checks. It must never treat bot,
+viewer, or webhook messages as commands.
+
+Configure the four `DISCORD_CHAT_*` IDs from `.env.example`: the text channel,
+guild, guild owner's user ID, and dedicated bot's user ID. The bot needs View
+Channel, Read Message History, Send Messages, and Message Content access. The
+channel must explicitly deny @everyone View Channel. Administrators may still
+see it; check the full audience yourself. Do not use your personal Discord token.
+
+```sh
+python3 -m reporter --home "$HOME/.discord-project-reporter" --env-file .env chat-owner-enable --minutes 10080 --confirm-private
+python3 -m reporter --home "$HOME/.discord-project-reporter" chat-owner-status
+python3 -m reporter --home "$HOME/.discord-project-reporter" --env-file .env chat-owner-poll
+```
+
+The poll returns only new messages authored by that exact owner, including
+source ID and text. It never generates or sends a reply. It does not backfill
+messages from before activation. The consumer can reply with separate bubbles:
+
+```json
+{"source_id":"<real Discord owner message ID>","bubbles":["First response","Second response"]}
+```
+
+Pass that JSON on stdin to `chat-owner-reply` with the same `--home` and
+`--env-file`. Each bubble is a Discord reply to the real message, with mentions
+disabled. The optional `chat-owner-forward` accepts
+`{"source_id":"<stable new external source ID>","created_at":"<UTC whole-second ISO timestamp>","text":"<verified owner text>","label":"Owner"}`
+and sends a clearly attributed plain bubble, not a reply to a Discord message.
+Never supply credentials or hidden approval information. A forwarded bot message
+cannot trigger a conversation reply.
+
+The private SQLite grant expires within seven days. Receipt and digest records
+are kept for seven days, not message bodies; prune with `chat-owner-prune`.
+Identities and private channel permission are checked before every read/send.
+A pending or ambiguous send is not replayed; a definite rate-limit may be
+retried once with identical content. `chat-owner-disable` immediately disables
+this grant without affecting project reports. The legacy chat mirror remains
+a separate opt-in command and can stay disabled. Polling cadence and reply
+generation depend on the authorized external consumer, not this transport.

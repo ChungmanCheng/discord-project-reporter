@@ -8,6 +8,7 @@ from . import discord, png, state
 PREFIX = 'DISCORD_CHANNEL_'
 INTERVAL_KEY = 'DISCORD_REPORT_INTERVAL_MINUTES'
 MIRROR_KEY = 'DISCORD_CHAT_MIRROR_CHANNEL'
+CHAT_KEYS = ('DISCORD_CHAT_CHANNEL', 'DISCORD_CHAT_GUILD_ID', 'DISCORD_CHAT_OWNER_ID', 'DISCORD_CHAT_BOT_ID')
 KEY = re.compile(r'[A-Z][A-Z0-9_]*')
 TOKEN = re.compile(r'[A-Za-z0-9_.-]+')
 
@@ -35,7 +36,7 @@ def read_env(path: Path):
                 raise ValueError('unsupported interval')
             result[key] = value
             continue
-        if key not in ('DISCORD_BOT_TOKEN', MIRROR_KEY) and not key.startswith(PREFIX):
+        if key not in ('DISCORD_BOT_TOKEN', MIRROR_KEY, *CHAT_KEYS) and not key.startswith(PREFIX):
             raise ValueError('unknown configuration key')
         if value and not (TOKEN.fullmatch(value) if key == 'DISCORD_BOT_TOKEN' else discord.CHANNEL.fullmatch(value)):
             raise ValueError('invalid configuration value')
