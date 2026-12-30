@@ -122,3 +122,41 @@ Stopping the process with Ctrl-C leaves persisted grants intact. Global `stop` r
 The home must be owner-only (0700), with owner-only files (0600). The database is local plaintext. Use encrypted storage if required. Live ticks purge stale samples and expired sample data, clear stale image blobs and prune delivery metadata at the seven-day window boundary (at most seven days, using the UTC slot start). The live loop also removes seven-day-old owner-only project PNG files directly in the dedicated spool (never symlinks or files elsewhere). Run `discord-project-reporter prune` with the same `--home` and schedule `--env-file` for offline retention maintenance (without schedule details it conservatively retains unconsumed observations for at most the maximum supported interval, 60 minutes); it posts nothing and needs no token. Use a dedicated spool, not an existing project folder. Stopped or offline processes cannot perform cleanup unless a local operator invokes `prune`. Expired grants remain visible until replaced or revoked. Stopping clears corresponding grant and sample rows. Source files outside the dedicated spool, backups, filesystem remnants and Discord posts have independent retention. Manage them separately. SQLite deletion cannot guarantee physical erasure.
 
 This independent utility does not alter other integrations, subscribe to messages, operate approval prompts or grant permissions elsewhere. MIT licensed. See [LICENSE](LICENSE).
+
+## Optional outbound chat mirror
+
+This is a **separate opt-in text relay** for replies already emitted by a trusted chat producer. It does not scrape ChatGPT, read Discord messages, run an AI responder, impersonate the owner, or modify project-report grants. The producer (for example an authorized Dot task with access to its own chat replies) must supply the exact visible reply and stable source ID. Do not feed private system instructions, credentials, hidden approval tokens, other people's messages, or unapproved attachments. Nothing from past conversations is imported.
+
+1. In your private Discord text channel, deny **View Channel** to `@everyone` and restrict individual/role access to the audience you intend. Give your reporter bot **View Channel** and **Send Messages** for that channel. Administrators may still have access; confirm the audience yourself. The reporter checks the channel's explicit `@everyone` denial and ID before enabling and again before each send. A `403` means access is not available; do not bypass channel permissions.
+2. Add the separate optional setting to your **private** `.env` (do not commit the file):
+
+   ```dotenv
+   DISCORD_CHAT_MIRROR_CHANNEL=YOUR_PRIVATE_CHANNEL_ID
+   ```
+
+   `DISCORD_BOT_TOKEN` remains the same existing bot token. This setting is **not** a project route; reporting cadence and the existing channels are unaffected.
+3. Explicitly opt in for up to seven days. Replace the home path with the same owner-only spool you already use:
+
+   ```sh
+   python3 -B -m reporter --home /path/to/private-spool --env-file .env \
+     chat-mirror-enable --minutes 10080 --confirm-private
+   ```
+
+4. Your authorized producer can submit one newly delivered visible reply through standard input. This synthetic example uses the current UTC time. The stable source ID must come from the original chat provider (keep the same ID for retries; do not synthesize a new ID for the same message):
+
+   ```sh
+   python3 -c 'import datetime,json; print(json.dumps({"source_id":"synthetic-example-1","created_at":datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),"text":"Synthetic test reply"}))' | \
+     python3 -B -m reporter --home /path/to/private-spool --env-file .env chat-mirror-send
+   ```
+
+   Text is labeled as a chat mirror, split within Discord's length limit, and sent with mentions and link embeds suppressed. The reporter persists only source/content digests, timestamps, per-part reservations and delivery receipts in its owner-only `chat-mirror.sqlite3`, not chat text. An ambiguous network outcome is never resent automatically; a definite rate limit permits a bounded retry of the same input. Replayed, edited or other-destination messages cannot be sent as new replies. The provider/producer remains responsible for reading only authorized future messages, respecting stop/pause/disconnect, and never forwarding sensitive or attachment-only content. Actual media attachments and approval buttons are deliberately not mirrored.
+
+5. Inspect, stop or prune the separate relay without changing normal project reports:
+
+   ```sh
+   python3 -B -m reporter --home /path/to/private-spool chat-mirror-status
+   python3 -B -m reporter --home /path/to/private-spool chat-mirror-disable
+   python3 -B -m reporter --home /path/to/private-spool chat-mirror-prune
+   ```
+
+   Delivery records are retained no more than seven days by the existing reporter loop or explicit prune. Re-enable with `chat-mirror-enable` only after renewing owner consent and confirming the same private audience. A new or expired grant will never backfill old messages. The independent mirror stays disabled until enabled; a normal project pause is independent of the mirror, so use `chat-mirror-disable` to stop it explicitly. The relay is a delivery primitive, not a scheduling or ChatGPT API: a trusted producer must invoke it for each new reply, and delivery is subject to that producer's cadence and connectivity.

@@ -9,7 +9,7 @@ import sys
 import time
 import zlib
 
-from . import config, state
+from . import config, mirror, state
 
 
 def parser():
@@ -36,6 +36,13 @@ def parser():
         cmd.add_argument("project", nargs="?")
     publish = commands.add_parser("publish-status", help="ingest a JSON object from stdin")
     publish.add_argument("project")
+    relay = commands.add_parser("chat-mirror-enable", help="authorize one verified private outbound chat channel")
+    relay.add_argument("--minutes", type=int, required=True)
+    relay.add_argument("--confirm-private", action="store_true", required=True)
+    commands.add_parser("chat-mirror-disable", help="stop only the chat relay")
+    commands.add_parser("chat-mirror-status", help="inspect chat relay grant and receipt counts")
+    commands.add_parser("chat-mirror-send", help="mirror a single authorized visible text reply from stdin")
+    commands.add_parser("chat-mirror-prune", help="prune expired relay receipts without sending")
     for verb in ("run-once", "loop"):
         cmd = commands.add_parser(verb)
         cmd.add_argument("--dry-run", action="store_true", help="offline summary without reserving windows")
@@ -54,6 +61,31 @@ def run(args):
         if values.get("DISCORD_BOT_TOKEN"):
             os.environ["DISCORD_BOT_TOKEN"] = values["DISCORD_BOT_TOKEN"]
     home = args.home.absolute()
+    if command.startswith("chat-mirror-"):
+        if command == "chat-mirror-status":
+            emit(mirror.status(home))
+            return 0
+        if command == "chat-mirror-prune":
+            mirror.prune_if_present(home)
+            return 0
+        if command == "chat-mirror-disable":
+            mirror.disable(home)
+            emit(mirror.status(home))
+            return 0
+        # The relay destination is never accepted from stdin or as a CLI override.
+        channel = values.get(config.MIRROR_KEY)
+        token = values.get("DISCORD_BOT_TOKEN") if args.env_file else None
+        if not channel or not token:
+            raise ValueError("explicit private relay configuration required")
+        if command == "chat-mirror-enable":
+            mirror.enable(home, channel, token, args.minutes)
+            emit(mirror.status(home))
+            return 0
+        if command == "chat-mirror-send":
+            result = mirror.send(home, channel, token, sys.stdin.buffer.read(mirror.MAX_INPUT + 1))
+            emit(result)
+            return int(result["status"] != "sent")
+        raise ValueError("unknown relay command")
     with closing(state.connect(home, create=command == "init")) as db:
         if command == "configure":
             state.configure(db, config.routes(values), minutes=args.minutes, images=args.screenshots)
@@ -68,6 +100,7 @@ def run(args):
             emit(state.ingest(db, home, args.project, sys.stdin.buffer.read(8193)))
             return 0
         elif command == "prune":
+            mirror.prune_if_present(home)
             emit({"stale_pngs_removed": state.prune(
                 db, home, interval_minutes=config.interval_minutes(values) if args.env_file else None)})
             return 0
@@ -75,12 +108,21 @@ def run(args):
             if not args.dry_run and not os.environ.get("DISCORD_BOT_TOKEN"):
                 print("Set DISCORD_BOT_TOKEN for delivery, or use --dry-run.", file=sys.stderr)
                 return 2
+            next_mirror_prune = 0
             while True:
                 if db.execute("SELECT mode FROM control").fetchone()[0] == "stopped":
                     emit("stopped")
                     return 0
                 if not args.dry_run:
-                    state.prune_source_images(home, int(time.time()))
+                    now = int(time.time())
+                    state.prune_source_images(home, now)
+                    if now >= next_mirror_prune:
+                        try:
+                            mirror.prune_if_present(home)
+                        except (OSError, ValueError, sqlite3.Error):
+                            # A broken optional relay must not stop project reports.
+                            print("Chat mirror retention check failed.", file=sys.stderr)
+                        next_mirror_prune = now + 300
                 if args.env_file and config.routes(values) != state.routes(db):
                     raise ValueError("configuration changed; stop and re-authorize")
                 results = state.tick(db, args.dry_run, config.routes(values) if args.env_file else None, config.interval_minutes(values))
