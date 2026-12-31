@@ -47,7 +47,7 @@ def retry_delay(header, body):
     return max(1, math.ceil(max(waits, default=60)))
 
 
-def send(channel, content, nonce, image, token, reply_to=None):
+def send(channel, content, nonce, image, token, reply_to=None, *, verify_image=False):
     if not CHANNEL.fullmatch(channel) or not token or token in content:
         return "blocked", None
     mime, data = encode(content, nonce, image, reply_to, channel)
@@ -67,6 +67,11 @@ def send(channel, content, nonce, image, token, reply_to=None):
             if (isinstance(receipt, dict) and receipt.get("channel_id") == channel
                     and isinstance(receipt.get("id"), str) and CHANNEL.fullmatch(receipt["id"])
                     and (reply_to is None or receipt.get("message_reference", {}).get("message_id") == reply_to)):
+                if verify_image:
+                    files = receipt.get("attachments")
+                    if (not isinstance(files, list) or len(files) != 1 or not isinstance(files[0], dict)
+                            or files[0].get("size") != len(image) or files[0].get("filename") != "report.png"):
+                        return "uncertain", None
                 return "sent", receipt["id"]
         return "uncertain", None
     finally:

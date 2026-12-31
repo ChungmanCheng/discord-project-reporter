@@ -46,6 +46,9 @@ def parser():
     chat = commands.add_parser("chat-owner-enable", help="authorize a verified private owner-only conversation")
     chat.add_argument("--minutes", type=int, required=True)
     chat.add_argument("--confirm-private", action="store_true", required=True)
+    follow=commands.add_parser("chat-owner-followup", help="send one reviewed follow-up with optional screenshots")
+    follow.add_argument("--confirm-private", action="store_true", required=True)
+    follow.add_argument("--png", type=Path, action="append", default=[])
     notice=commands.add_parser("chat-owner-notice-enable", help="opt in to ordinary proactive notices in the existing private owner channel")
     notice.add_argument("--confirm-private",action="store_true",required=True)
     for verb in ("chat-owner-notice-status","chat-owner-notice-disable","chat-owner-notice"):
@@ -82,6 +85,10 @@ def run(args):
         if command == "chat-owner-prune":
             conversation.prune(home); return 0
         ids, token = conversation.settings(values)
+        if command == "chat-owner-followup":
+            result = conversation.followup(home, ids, token, sys.stdin.buffer.read(conversation.MAX_INPUT+1), args.png)
+            emit(result)
+            return int(result["status"] != "sent")
         if command == "chat-owner-notice-enable":
             conversation.notice_enable(home,ids,token);emit(conversation.notice_status(home));return 0
         if command == "chat-owner-notice":

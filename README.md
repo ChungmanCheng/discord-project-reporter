@@ -244,3 +244,16 @@ The trusted producer must distinguish ordinary proactive text from replies, and 
 sensitive/account or setup content and other channels out. Disable just notices with
 `chat-owner-notice-disable`; disabling or replacing the conversation grant
 also disables notices. No additional responder or polling task is created.
+
+### Private follow-ups and screenshots
+
+This is a delivery command, not a ChatGPT scraper. After explicit owner consent, a trusted producer can call
+`chat-owner-followup --confirm-private [--png /absolute/reviewed.png ...]` with the same home and environment file as owner chat.
+It requires the active private owner and notice grants. Use the **visible reply's own ID**, not the question ID.
+Supply JSON on stdin: `{"source_id":"reply-example","created_at":"2026-12-31T02:00:00Z","text":"A follow-up","sha256":[]}`.
+For each PNG include its original SHA-256 in order. Review the actual visible pixels first; never submit secrets,
+approval prompts, unrelated files or a folder. Up to 20 owner-owned PNGs (4 MiB each, same format rules as project screenshots).
+Image-only replies use empty text. The command strips ancillary metadata and sends one image per message, without a header.
+Only send once per visible reply. Repeating an identical payload skips delivered parts; changed payloads conflict.
+Stop on uncertain delivery; do not invent another source ID. Retain source-to-image associations at the producer
+until confirmed, not in the repository. This does not change project schedules or enable transcript scraping.

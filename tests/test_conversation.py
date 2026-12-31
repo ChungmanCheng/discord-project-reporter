@@ -141,4 +141,48 @@ class ConversationTests(unittest.TestCase):
         values={**dict(zip(config.CHAT_KEYS,IDS)),'DISCORD_CHANNEL_SAMPLE':OTHER,'DISCORD_BOT_TOKEN':TOKEN}
         self.assertEqual(config.routes(values),{'sample':OTHER});self.assertEqual(c.settings(values),(IDS,TOKEN))
 
+
+    def follow(self, source='reply-one', text='Update', paths=()):
+        import hashlib
+        raw=json.dumps(dict(source_id=source, created_at=state.utc(self.now), text=text,
+                            sha256=[hashlib.sha256(p.read_bytes()).hexdigest() for p in paths])).encode()
+        return c.followup(self.home, IDS, TOKEN, raw, paths)
+
+    def test_distinct_followups_and_exact_replay(self):
+        c.notice_enable(self.home,IDS,TOKEN)
+        self.follow(); self.follow(); self.follow('reply-two')
+        self.assertEqual(self.send.call_count,2)
+        self.assertEqual(self.follow(text='Changed')['status'],'conflict')
+
+    def test_followup_images_partial_failure(self):
+        from examples.synthetic import make_png
+        c.notice_enable(self.home,IDS,TOKEN)
+        a=self.home/'a.png';a.write_bytes(make_png())
+        self.send.side_effect=[('sent',RECEIPT),('uncertain',None)]
+        for _ in range(2):
+            self.assertEqual(self.follow(paths=[a,a]),dict(status='uncertain',sent=1))
+        self.assertEqual(self.send.call_count,2)
+        self.assertEqual(self.send.call_args.args[3],make_png())
+        self.assertEqual(self.send.call_args.args[1],'')
+
+    def test_followup_changed_file_and_symlink(self):
+        from examples.synthetic import make_png
+        c.notice_enable(self.home,IDS,TOKEN)
+        a=self.home/'a.png';a.write_bytes(make_png())
+        link=self.home/'linked.png';link.symlink_to(a)
+        with self.assertRaises(OSError):self.follow(paths=[link])
+        raw=json.dumps(dict(source_id='one',created_at=state.utc(self.now),text='ok',sha256=['0'*64])).encode()
+        with self.assertRaises(ValueError):c.followup(self.home,IDS,TOKEN,raw,[a])
+        self.send.assert_not_called()
+
+    def test_followup_disabled_and_invalid(self):
+        with self.assertRaises(ValueError):self.follow()
+        c.notice_enable(self.home,IDS,TOKEN)
+        a=self.home/'broken.png';a.write_bytes(b'invalid')
+        with self.assertRaises(ValueError):self.follow(paths=[a])
+        with self.assertRaises(ValueError):self.follow(text='')
+        c.disable(self.home)
+        with self.assertRaises(ValueError):self.follow()
+        self.send.assert_not_called()
+
 if __name__=='__main__':unittest.main()

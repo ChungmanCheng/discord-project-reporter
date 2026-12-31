@@ -1,5 +1,5 @@
 """Independent owner-only conversation transport. No AI, user impersonation or stored text."""
-import hashlib, http.client, json, os, sqlite3, time
+import hashlib, http.client, json, os, sqlite3, stat, time
 from contextlib import closing
 from pathlib import Path
 from . import config, discord, mirror, png, state
@@ -169,9 +169,11 @@ def chunks(text):
     if part:result.append(''.join(part))
     return result
 
-def deliver(home,ids,token,source,created,bubbles,reply_to=None,advance_cursor=True,require_notice=False):
+def deliver(home,ids,token,source,created,bubbles,reply_to=None,advance_cursor=True,require_notice=False,images=()):
     verify(ids,token); prune(home)
     digest=hashlib.sha256(json.dumps(bubbles,ensure_ascii=False).encode()).hexdigest()
+    if images:
+        digest=hashlib.sha256(json.dumps([digest, [hashlib.sha256(data).hexdigest() for data in images]]).encode()).hexdigest()
     key=hashlib.sha256(source.encode()).hexdigest()
     with closing(connect(home)) as db:
         with state.transaction(db):
@@ -194,7 +196,10 @@ def deliver(home,ids,token,source,created,bubbles,reply_to=None,advance_cursor=T
                 if g['cooldown']>now:return {'status':'cooldown','sent':sent}
                 db.execute("INSERT OR REPLACE INTO parts VALUES (?,?,'pending',?,NULL)",(key,i,1 if not old else old['attempts']+1))
             nonce=hashlib.sha256(f'owner-chat:{key}:{ids[0]}:{i}'.encode()).hexdigest()[:24]
-            try: outcome,detail=discord.send(ids[0],text,nonce,None,token,reply_to=reply_to)
+            try:
+                image = images[i] if i < len(images) else None
+                kwargs = {'verify_image': True} if image is not None else {}
+                outcome,detail=discord.send(ids[0],text,nonce,image,token,reply_to=reply_to,**kwargs)
             except Exception: outcome,detail='uncertain',None
             with state.transaction(db):
                 if outcome=='limited': db.execute('UPDATE grant SET cooldown=max(cooldown,?)',(int(time.time())+detail+1,))
@@ -273,3 +278,35 @@ def notify(home,ids,token,raw):
     bubbles=[part for text in d['bubbles'] for part in chunks(validated_text(text,token))]
     if len(bubbles)>12:raise ValueError('notice too long')
     return deliver(home,ids,token,'chatgpt-notice:'+source,state.timestamp(d['created_at']),bubbles,advance_cursor=False,require_notice=True)
+
+
+def followup(home, ids, token, raw, screenshots=()):
+    """A trusted producer supplies one visible reply and reviewed PNGs, never a directory."""
+    d = parse(raw, ('source_id', 'created_at', 'text', 'sha256'))
+    source = d['source_id']
+    if not isinstance(source, str) or not mirror.SOURCE.fullmatch(source):
+        raise ValueError('invalid source')
+    if not isinstance(d['sha256'], list) or len(d['sha256']) != len(screenshots) or len(screenshots) > 20:
+        raise ValueError('invalid screenshot list')
+    created = state.timestamp(d['created_at'])
+    with closing(connect(home)) as db:
+        if created < notice_active(db, active(db, ids))['since']:
+            raise ValueError('source before consent')
+    bubbles = [] if d['text'] == '' else chunks(validated_text(d['text'], token))
+    images = []
+    for path, expected in zip(screenshots, d['sha256']):
+        if not path.is_absolute() or path.suffix.lower() != '.png':
+            raise ValueError('expected absolute PNG path')
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise ValueError('unsafe screenshot')
+            data = stream.read(png.LIMIT + 1)
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError('screenshot changed')
+        images.append(png.clean_png(data))
+    if not bubbles and not images:
+        raise ValueError('empty follow-up')
+    bubbles.extend([''] * (len(images) - len(bubbles)))
+    return deliver(home, ids, token, 'chatgpt-followup:' + source, created,
+                   bubbles, advance_cursor=False, require_notice=True, images=images)
