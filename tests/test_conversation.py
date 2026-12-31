@@ -185,4 +185,29 @@ class ConversationTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.follow()
         self.send.assert_not_called()
 
+
+    def test_paragraphs_preserve_lists_code_and_unicode(self):
+        self.assertEqual(c.chunks('One\r\n \r\nTwo\n- a\n- b\n\n\nThree'),
+                         ['One', 'Two\n- a\n- b', 'Three'])
+        code = "```py\nx = 1\n\nprint(x)\n```"
+        self.assertEqual(c.chunks('Intro\n\n'+code+'\n\nEnd'), ['Intro',code,'End'])
+        self.assertEqual(c.chunks('🚁'*951),['🚁'*950,'🚁'])
+
+    def test_owner_paragraphs_only_have_owner_header(self):
+        self.forward('One\n\nTwo')
+        self.assertEqual([x.args[1] for x in self.send.call_args_list],
+                         ['Owner (ChatGPT)\nOne','Owner (ChatGPT)\nTwo'])
+        self.incoming(self.msg(),['First\n\nSecond'])
+        self.assertEqual([x.args[1] for x in self.send.call_args_list[2:]],['First','Second'])
+
+    def test_followup_paragraph_receipts_and_image_order(self):
+        from examples.synthetic import make_png
+        c.notice_enable(self.home,IDS,TOKEN)
+        a=self.home/'a.png';a.write_bytes(make_png())
+        for _ in range(2):
+            self.assertEqual(self.follow(text='One\n\nTwo',paths=[a])['sent'],2)
+        calls=self.send.call_args_list
+        self.assertEqual([(x.args[1],x.args[3]) for x in calls],[('One',make_png()),('Two',None)])
+        self.assertNotEqual(calls[0].args[2],calls[1].args[2])
+
 if __name__=='__main__':unittest.main()

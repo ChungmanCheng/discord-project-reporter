@@ -257,3 +257,8 @@ Image-only replies use empty text. The command strips ancillary metadata and sen
 Only send once per visible reply. Repeating an identical payload skips delivered parts; changed payloads conflict.
 Stop on uncertain delivery; do not invent another source ID. Retain source-to-image associations at the producer
 until confirmed, not in the repository. This does not change project schedules or enable transcript scraping.
+
+Private chat sends blank-line-separated paragraphs as individual Discord messages.
+Single line breaks, lists and blank lines inside fenced code stay together within
+the message length limit. Only owner messages carry attribution. Delivery is
+tracked per part. Discord may visually group consecutive messages from the bot.

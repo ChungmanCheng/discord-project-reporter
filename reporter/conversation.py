@@ -161,6 +161,26 @@ def validated_text(text,token):
     return text
 
 def chunks(text):
+    """Blank lines separate bubbles, except inside fenced code."""
+    result, lines, fence = [], [], None
+    for line in text.splitlines(keepends=True):
+        clean = line.strip()
+        if fence is None and not clean:
+            if lines:
+                result.extend(_bounded(''.join(lines).rstrip('\r\n')))
+                lines.clear()
+            continue
+        if fence is None and clean.startswith(('```', '~~~')):
+            fence = clean[:len(clean) - len(clean.lstrip(clean[0]))]
+        elif fence and clean.startswith(fence) and not clean.strip(fence[0]):
+            fence = None
+        lines.append(line)
+    if lines:
+        result.extend(_bounded(''.join(lines).rstrip('\r\n')))
+    return result
+
+
+def _bounded(text):
     result=[]; part=[]; size=0
     for c in text:
         units=2 if ord(c)>0xffff else 1
@@ -293,6 +313,8 @@ def followup(home, ids, token, raw, screenshots=()):
         if created < notice_active(db, active(db, ids))['since']:
             raise ValueError('source before consent')
     bubbles = [] if d['text'] == '' else chunks(validated_text(d['text'], token))
+    if len(bubbles) > 40:
+        raise ValueError('too many follow-up parts')
     images = []
     for path, expected in zip(screenshots, d['sha256']):
         if not path.is_absolute() or path.suffix.lower() != '.png':
