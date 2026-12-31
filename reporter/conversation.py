@@ -14,6 +14,7 @@ CREATE TABLE parts (source TEXT REFERENCES events ON DELETE CASCADE, part INTEGE
 NOTICE_SCHEMA = 'CREATE TABLE IF NOT EXISTS notice_grant (id INTEGER PRIMARY KEY CHECK(id=1), conversation_since INTEGER NOT NULL, since INTEGER NOT NULL, enabled INTEGER NOT NULL)'
 DB = 'chat-conversation.sqlite3'
 MAX_INPUT = 65536
+MAX_PARTS = 40
 EPOCH = 1420070400000
 
 def connect(home, create=False):
@@ -190,6 +191,9 @@ def _bounded(text):
     return result
 
 def deliver(home,ids,token,source,created,bubbles,reply_to=None,advance_cursor=True,require_notice=False,images=()):
+    # Reject the whole source before reserving or sending any part.
+    if len(bubbles) > MAX_PARTS:
+        return {'status': 'too_many_parts', 'sent': 0, 'parts': len(bubbles)}
     verify(ids,token); prune(home)
     digest=hashlib.sha256(json.dumps(bubbles,ensure_ascii=False).encode()).hexdigest()
     if images:
@@ -250,7 +254,7 @@ def reply(home,ids,token,raw):
         g=active(db,ids)
         if int(source)<=int(g['cursor']):return {'status':'already handled','sent':0}
     bubbles=[piece for text in d['bubbles'] for piece in chunks(validated_text(text,token))]
-    if len(bubbles)>12:raise ValueError('reply too long')
+
     return deliver(home,ids,token,'discord:'+source,created,bubbles,reply_to=source)
 
 def forward(home,ids,token,raw):
@@ -259,7 +263,7 @@ def forward(home,ids,token,raw):
     if not isinstance(source,str) or not mirror.SOURCE.fullmatch(source) or not isinstance(label,str) or not 1<=len(label)<=40 or not all(c.isalnum() or c in ' ._()-' for c in label):raise ValueError('invalid source or label')
     text=validated_text(d['text'],token)
     bubbles=[label+' (ChatGPT)\n'+part for part in chunks(text)]
-    if len(bubbles)>12:raise ValueError('message too long')
+
     return deliver(home,ids,token,'chatgpt-owner:'+source,state.timestamp(d['created_at']),bubbles)
 
 
@@ -270,7 +274,7 @@ def answer_forwarded(home,ids,token,raw):
     if not isinstance(source,str) or not mirror.SOURCE.fullmatch(source):raise ValueError('invalid source')
     if not isinstance(d['bubbles'],list) or not 1<=len(d['bubbles'])<=8:raise ValueError('invalid bubbles')
     bubbles=[piece for text in d['bubbles'] for piece in chunks(validated_text(text,token))]
-    if len(bubbles)>12:raise ValueError('reply too long')
+
     verify(ids,token)
     key=hashlib.sha256(('chatgpt-owner:'+source).encode()).hexdigest()
     with closing(connect(home)) as db:
@@ -296,7 +300,7 @@ def notify(home,ids,token,raw):
     if not isinstance(source,str) or not mirror.SOURCE.fullmatch(source):raise ValueError('invalid source')
     if not isinstance(d['bubbles'],list) or not 1<=len(d['bubbles'])<=8:raise ValueError('invalid bubbles')
     bubbles=[part for text in d['bubbles'] for part in chunks(validated_text(text,token))]
-    if len(bubbles)>12:raise ValueError('notice too long')
+
     return deliver(home,ids,token,'chatgpt-notice:'+source,state.timestamp(d['created_at']),bubbles,advance_cursor=False,require_notice=True)
 
 
@@ -313,8 +317,6 @@ def followup(home, ids, token, raw, screenshots=()):
         if created < notice_active(db, active(db, ids))['since']:
             raise ValueError('source before consent')
     bubbles = [] if d['text'] == '' else chunks(validated_text(d['text'], token))
-    if len(bubbles) > 40:
-        raise ValueError('too many follow-up parts')
     images = []
     for path, expected in zip(screenshots, d['sha256']):
         if not path.is_absolute() or path.suffix.lower() != '.png':

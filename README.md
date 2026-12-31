@@ -262,3 +262,8 @@ Private chat sends blank-line-separated paragraphs as individual Discord message
 Single line breaks, lists and blank lines inside fenced code stay together within
 the message length limit. Only owner messages carry attribution. Delivery is
 tracked per part. Discord may visually group consecutive messages from the bot.
+
+All private chat routes allow up to 40 parts per source. Above that, the
+CLI returns a nonzero exit with `too_many_parts` and sends nothing. Keep the
+source pending and alert the owner; never advance the cursor or mint a new
+source ID to work around a conflict.

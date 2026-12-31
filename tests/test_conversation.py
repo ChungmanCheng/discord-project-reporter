@@ -210,4 +210,33 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual([(x.args[1],x.args[3]) for x in calls],[('One',make_png()),('Two',None)])
         self.assertNotEqual(calls[0].args[2],calls[1].args[2])
 
+
+    def test_thirteen_short_paragraphs_on_all_routes(self):
+        paragraphs = [str(i) for i in range(13)]
+        text = '\n\n'.join(paragraphs)
+        c.notice_enable(self.home,IDS,TOKEN)
+        self.assertEqual(self.notice(bubbles=[text])['sent'],13)
+        self.assertEqual(self.forward(text)['sent'],13)
+        self.get.return_value={'id':RECEIPT,'channel_id':IDS[0],'author':{'id':IDS[3]}}
+        raw=json.dumps({'source_id':'owner-id','bubbles':[text]}).encode()
+        self.assertEqual(c.answer_forwarded(self.home,IDS,TOKEN,raw)['sent'],13)
+        self.assertEqual(self.incoming(self.msg(),[text])['sent'],13)
+        self.assertEqual(self.follow(text=text)['sent'],13)
+        self.notice(bubbles=[text])
+        self.assertEqual(self.send.call_count,65)
+        self.assertEqual([x.args[1] for x in self.send.call_args_list[:13]],paragraphs)
+
+    def test_over_limit_is_explicit_and_preserves_cursor(self):
+        text='\n\n'.join(['part']*41)
+        cursor=c.status(self.home)['cursor']
+        result={'status':'too_many_parts','parts':41,'sent':0}
+        c.notice_enable(self.home,IDS,TOKEN)
+        self.assertEqual(self.notice(bubbles=[text]),result)
+        self.assertEqual(self.incoming(self.msg(),[text]),result)
+        self.assertEqual(self.forward(text),result)
+        self.assertEqual(self.follow(text=text),result)
+        self.assertEqual(c.status(self.home)['cursor'],cursor)
+        self.send.assert_not_called()
+        self.assertEqual(self.follow(text='\n\n'.join(['part']*40))['sent'],40)
+
 if __name__=='__main__':unittest.main()
