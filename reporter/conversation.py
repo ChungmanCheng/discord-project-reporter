@@ -11,6 +11,7 @@ CREATE TABLE events (source TEXT PRIMARY KEY, digest TEXT, created INTEGER, coun
 CREATE TABLE parts (source TEXT REFERENCES events ON DELETE CASCADE, part INTEGER, status TEXT,
  attempts INTEGER, receipt TEXT, PRIMARY KEY(source,part));
 """
+NOTICE_SCHEMA = 'CREATE TABLE IF NOT EXISTS notice_grant (id INTEGER PRIMARY KEY CHECK(id=1), conversation_since INTEGER NOT NULL, since INTEGER NOT NULL, enabled INTEGER NOT NULL)'
 DB = 'chat-conversation.sqlite3'
 MAX_INPUT = 65536
 EPOCH = 1420070400000
@@ -70,16 +71,52 @@ def enable(home,ids,token,minutes):
         cursor=old['cursor'] if same else snowflake_now(time.time())
         cooldown=old['cooldown'] if same else 0
         db.execute('INSERT OR REPLACE INTO grant VALUES (1,?,?,?,?,?,?,1,?,?)',(*ids,since,now+minutes*60,cursor,cooldown))
+        if not same and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notice_grant'").fetchone():db.execute('UPDATE notice_grant SET enabled=0')
 
 def disable(home):
     if (home/DB).exists():
-        with closing(connect(home)) as db,state.transaction(db): db.execute('UPDATE grant SET enabled=0')
+        with closing(connect(home)) as db,state.transaction(db):
+            db.execute('UPDATE grant SET enabled=0')
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notice_grant'").fetchone():db.execute('UPDATE notice_grant SET enabled=0')
 
 def active(db,ids):
     row=db.execute('SELECT * FROM grant').fetchone()
     if not row or not row['enabled'] or row['expires']<=time.time() or tuple(row[x] for x in ('channel','guild','owner','bot'))!=ids:
         raise ValueError('inactive conversation grant')
     return row
+
+def notice_active(db, g):
+    # Existing databases have no notice grant until the owner explicitly opts in.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notice_grant'").fetchone():
+        raise ValueError('inactive proactive notice grant')
+    row=db.execute('SELECT * FROM notice_grant').fetchone()
+    if not row or not row['enabled'] or row['conversation_since']!=g['since']:
+        raise ValueError('inactive proactive notice grant')
+    return row
+
+def notice_enable(home,ids,token):
+    verify(ids,token)
+    with closing(connect(home)) as db,state.transaction(db):
+        g=active(db,ids)
+        db.execute(NOTICE_SCHEMA)
+        old=db.execute('SELECT * FROM notice_grant').fetchone()
+        if old and old['enabled'] and old['conversation_since']==g['since']:return
+        db.execute('INSERT OR REPLACE INTO notice_grant VALUES (1,?,?,1)',(g['since'],int(time.time())))
+
+def notice_disable(home):
+    if (home/DB).exists():
+        with closing(connect(home)) as db,state.transaction(db):
+            db.execute(NOTICE_SCHEMA)
+            db.execute('UPDATE notice_grant SET enabled=0')
+
+def notice_status(home):
+    if not (home/DB).exists():return {'enabled':False}
+    with closing(connect(home)) as db:
+        g=db.execute('SELECT * FROM grant').fetchone()
+        if not g or not g['enabled'] or g['expires']<=time.time():return {'enabled':False}
+        try:r=notice_active(db,g)
+        except ValueError:return {'enabled':False}
+        return {'enabled':True,'channel':g['channel'],'since':state.utc(r['since']),'expires':state.utc(g['expires'])}
 
 def prune(home):
     if (home/DB).exists():
@@ -132,13 +169,14 @@ def chunks(text):
     if part:result.append(''.join(part))
     return result
 
-def deliver(home,ids,token,source,created,bubbles,reply_to=None,advance_cursor=True):
+def deliver(home,ids,token,source,created,bubbles,reply_to=None,advance_cursor=True,require_notice=False):
     verify(ids,token); prune(home)
     digest=hashlib.sha256(json.dumps(bubbles,ensure_ascii=False).encode()).hexdigest()
     key=hashlib.sha256(source.encode()).hexdigest()
     with closing(connect(home)) as db:
         with state.transaction(db):
             g=active(db,ids);now=int(time.time())
+            if require_notice and created<notice_active(db,g)['since']:return {'status':'disabled','sent':0}
             if created<g['since'] or created>now or now-created>=state.RETENTION: return {'status':'disabled','sent':0}
             old=db.execute('SELECT * FROM events WHERE source=?',(key,)).fetchone()
             if old and (old['digest'],old['created'],old['count'])!=(digest,created,len(bubbles)): return {'status':'conflict','sent':0}
@@ -149,6 +187,7 @@ def deliver(home,ids,token,source,created,bubbles,reply_to=None,advance_cursor=T
         for i,text in enumerate(bubbles):
             with state.transaction(db):
                 g=active(db,ids);now=int(time.time())
+                if require_notice and created<notice_active(db,g)['since']:return {'status':'disabled','sent':sent}
                 old=db.execute('SELECT * FROM parts WHERE source=? AND part=?',(key,i)).fetchone()
                 if old and old['status']=='sent':sent+=1;continue
                 if old and (old['status']!='limited' or old['attempts']>=2):return {'status':old['status'],'sent':sent}
@@ -221,3 +260,16 @@ def answer_forwarded(home,ids,token,raw):
     if original.get('id')!=receipt or original.get('channel_id')!=ids[0] or original.get('author',{}).get('id')!=ids[3]:
         raise ValueError('forwarded source mismatch')
     return deliver(home,ids,token,'chatgpt-answer:'+source,created,bubbles,reply_to=receipt,advance_cursor=False)
+
+def notify(home,ids,token,raw):
+    """Deliver a new, verified ordinary proactive notice using its source ID.
+    A trusted producer classifies visible notices; never feed a transcript,
+    credentials, approval controls, attachments or replies to owner messages.
+    """
+    d=parse(raw,('source_id','created_at','bubbles'))
+    source=d['source_id']
+    if not isinstance(source,str) or not mirror.SOURCE.fullmatch(source):raise ValueError('invalid source')
+    if not isinstance(d['bubbles'],list) or not 1<=len(d['bubbles'])<=8:raise ValueError('invalid bubbles')
+    bubbles=[part for text in d['bubbles'] for part in chunks(validated_text(text,token))]
+    if len(bubbles)>12:raise ValueError('notice too long')
+    return deliver(home,ids,token,'chatgpt-notice:'+source,state.timestamp(d['created_at']),bubbles,advance_cursor=False,require_notice=True)

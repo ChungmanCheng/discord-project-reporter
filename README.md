@@ -215,3 +215,32 @@ bot identity, replies to that exact forwarded message with plain, unprefixed
 text, and never advances the native Discord owner-message cursor. The consuming
 assistant should reuse the actual answer from the authorized source conversation
 where appropriate and never repeat side effects or treat bot messages as triggers.
+
+### Ordinary proactive notices (optional)
+
+The owner can separately opt in to new ordinary proactive notifications from a
+trusted producer, within the same verified private owner conversation. This
+does not enable the legacy mirror or a second reader. It does not forward prior
+messages, approvals, credentials, private account details or project reports.
+It never generates AI responses, watches ChatGPT itself, or sends a notification
+unless the trusted producer supplies it. Activate only with explicit owner consent:
+
+```sh
+python3 -m reporter --home /path/to/private-spool --env-file .env chat-owner-notice-enable --confirm-private
+python3 -m reporter --home /path/to/private-spool chat-owner-notice-status
+```
+
+Pass one new verified source, with actual creation timestamp and plain bubbles,
+to `chat-owner-notice` with the same home and env file:
+
+```json
+{"source_id":"<stable visible notification ID>","created_at":"<UTC whole-second timestamp>","bubbles":["New ordinary notification"]}
+```
+
+No attribution header or reply reference is attached. The existing conversation
+grant and separate notice opt-in both must be active. Durable source digests and
+receipt reservations prevent duplicates, including unclear delivery outcomes.
+The trusted producer must distinguish ordinary proactive text from replies, and keep
+sensitive/account or setup content and other channels out. Disable just notices with
+`chat-owner-notice-disable`; disabling or replacing the conversation grant
+also disables notices. No additional responder or polling task is created.

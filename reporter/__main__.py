@@ -46,6 +46,10 @@ def parser():
     chat = commands.add_parser("chat-owner-enable", help="authorize a verified private owner-only conversation")
     chat.add_argument("--minutes", type=int, required=True)
     chat.add_argument("--confirm-private", action="store_true", required=True)
+    notice=commands.add_parser("chat-owner-notice-enable", help="opt in to ordinary proactive notices in the existing private owner channel")
+    notice.add_argument("--confirm-private",action="store_true",required=True)
+    for verb in ("chat-owner-notice-status","chat-owner-notice-disable","chat-owner-notice"):
+        commands.add_parser(verb)
     for verb in ("chat-owner-status","chat-owner-disable","chat-owner-poll","chat-owner-reply","chat-owner-forward","chat-owner-answer-forwarded","chat-owner-prune"):
         commands.add_parser(verb)
     for verb in ("run-once", "loop"):
@@ -67,6 +71,10 @@ def run(args):
             os.environ["DISCORD_BOT_TOKEN"] = values["DISCORD_BOT_TOKEN"]
     home = args.home.absolute()
     if command.startswith("chat-owner-"):
+        if command == "chat-owner-notice-status":
+            emit(conversation.notice_status(home)); return 0
+        if command == "chat-owner-notice-disable":
+            conversation.notice_disable(home);emit(conversation.notice_status(home));return 0
         if command == "chat-owner-status":
             emit(conversation.status(home)); return 0
         if command == "chat-owner-disable":
@@ -74,6 +82,11 @@ def run(args):
         if command == "chat-owner-prune":
             conversation.prune(home); return 0
         ids, token = conversation.settings(values)
+        if command == "chat-owner-notice-enable":
+            conversation.notice_enable(home,ids,token);emit(conversation.notice_status(home));return 0
+        if command == "chat-owner-notice":
+            result=conversation.notify(home,ids,token,sys.stdin.buffer.read(conversation.MAX_INPUT+1));emit(result)
+            return int(result["status"]!="sent")
         if command == "chat-owner-enable":
             conversation.enable(home,ids,token,args.minutes); emit(conversation.status(home)); return 0
         if command == "chat-owner-poll":

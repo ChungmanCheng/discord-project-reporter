@@ -86,6 +86,57 @@ class ConversationTests(unittest.TestCase):
         m=self.msg();payload=json.loads(discord.encode('@everyone','nonce',None,m['id'],IDS[0])[1])
         self.assertEqual(payload['message_reference']['message_id'],m['id'])
         self.assertEqual(payload['allowed_mentions'],{'parse':[],'replied_user':False})
+    def notice(self,source='notice-1',when=None,bubbles=None):
+        return c.notify(self.home,IDS,TOKEN,json.dumps({'source_id':source,'created_at':state.utc(self.now if when is None else when),'bubbles':bubbles or ['New notice']}).encode())
+    def test_notice_requires_explicit_grant_and_no_backfill(self):
+        with self.assertRaises(ValueError):self.notice()
+        c.notice_enable(self.home,IDS,TOKEN)
+        self.assertEqual(self.notice(when=self.now-1)['status'],'disabled')
+        self.send.assert_not_called()
+    def test_notice_plain_dedupe_does_not_advance_cursor(self):
+        c.notice_enable(self.home,IDS,TOKEN);before=c.status(self.home)['cursor']
+        self.assertEqual(self.notice(bubbles=['One','Two']),{'status':'sent','sent':2})
+        self.assertEqual(self.send.call_args.args[1],'Two')
+        self.assertIsNone(self.send.call_args.kwargs['reply_to'])
+        self.assertEqual(c.status(self.home)['cursor'],before)
+        self.assertEqual(self.notice(bubbles=['One','Two'])['status'],'sent')
+        self.assertEqual(self.notice(bubbles=['changed'])['status'],'conflict')
+        self.assertEqual(self.send.call_count,2)
+        self.assertNotIn(b'New notice',(self.home/c.DB).read_bytes())
+        self.assertFalse(mirror.status(self.home)['enabled'])
+    def test_notice_disable_does_not_disable_owner_chat(self):
+        c.notice_enable(self.home,IDS,TOKEN);c.notice_disable(self.home)
+        self.assertFalse(c.notice_status(self.home)['enabled'])
+        self.assertTrue(c.status(self.home)['enabled'])
+        with self.assertRaises(ValueError):self.notice()
+        self.send.assert_not_called()
+    def test_notice_not_inherited_by_new_conversation_grant(self):
+        c.notice_enable(self.home,IDS,TOKEN);c.disable(self.home)
+        c.enable(self.home,IDS,TOKEN,60)
+        self.assertFalse(c.notice_status(self.home)['enabled'])
+        with self.assertRaises(ValueError):self.notice()
+    def test_notice_existing_grant_renewal_preserves_opt_in(self):
+        c.notice_enable(self.home,IDS,TOKEN);start=c.notice_status(self.home)['since']
+        self.now+=20;c.enable(self.home,IDS,TOKEN,60)
+        self.assertEqual(c.notice_status(self.home)['since'],start)
+        self.assertTrue(c.notice_status(self.home)['enabled'])
+        self.assertEqual(self.notice()['status'],'sent')
+    def test_notice_uncertain_not_retried(self):
+        c.notice_enable(self.home,IDS,TOKEN);self.send.side_effect=TimeoutError()
+        self.assertEqual(self.notice()['status'],'uncertain')
+        self.assertEqual(self.notice()['status'],'uncertain')
+        self.assertEqual(self.send.call_count,1)
+    def test_notice_secret_and_mentions_guard(self):
+        c.notice_enable(self.home,IDS,TOKEN)
+        with self.assertRaises(ValueError):self.notice(bubbles=[TOKEN])
+        self.send.assert_not_called()
+        payload=json.loads(discord.encode('@everyone','nonce',None,None,IDS[0])[1])
+        self.assertEqual(payload['allowed_mentions'],{'parse':[]})
+        self.assertNotIn('message_reference',payload)
+    def test_notice_expires_with_owner_grant(self):
+        c.notice_enable(self.home,IDS,TOKEN);self.now+=3601
+        self.assertFalse(c.notice_status(self.home)['enabled'])
+        with self.assertRaises(ValueError):self.notice()
     def test_config_keys_not_project_routes(self):
         values={**dict(zip(config.CHAT_KEYS,IDS)),'DISCORD_CHANNEL_SAMPLE':OTHER,'DISCORD_BOT_TOKEN':TOKEN}
         self.assertEqual(config.routes(values),{'sample':OTHER});self.assertEqual(c.settings(values),(IDS,TOKEN))
