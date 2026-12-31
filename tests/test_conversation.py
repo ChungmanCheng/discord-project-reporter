@@ -41,11 +41,19 @@ class ConversationTests(unittest.TestCase):
         self.send.assert_not_called()
     def test_forward_is_attributed_no_reply_and_deduplicated(self):
         self.assertEqual(self.forward()['status'],'sent')
-        self.assertEqual(self.send.call_args.args[1],'Owner (ChatGPT)\nSynthetic owner text')
+        self.assertEqual(self.send.call_args.args[1],'\u200b\n>>> **Owner (ChatGPT)**\nSynthetic owner text')
         self.assertIsNone(self.send.call_args.kwargs['reply_to'])
         self.assertEqual(self.forward()['status'],'sent');self.assertEqual(self.send.call_count,1)
         self.assertEqual(self.forward('changed')['status'],'conflict')
         self.assertNotIn(b'Synthetic owner text',(self.home/c.DB).read_bytes())
+    def test_owner_quote_preserves_body_and_old_receipts(self):
+        body = 'One\nTwo'
+        self.forward(body)
+        self.assertEqual(self.send.call_args.args[1], '\u200b\n>>> **Owner (ChatGPT)**\n'+body)
+        with c.closing(c.connect(self.home)) as db:
+            digest = db.execute('SELECT digest FROM events').fetchone()[0]
+        self.assertEqual(digest, c.hashlib.sha256(json.dumps(['Owner (ChatGPT)\n'+body]).encode()).hexdigest())
+
     def test_answer_forwarded_is_plain_referenced_and_no_inbound_cursor_skip(self):
         self.forward()
         before=c.status(self.home)['cursor']
@@ -196,7 +204,7 @@ class ConversationTests(unittest.TestCase):
     def test_owner_paragraphs_only_have_owner_header(self):
         self.forward('One\n\nTwo')
         self.assertEqual([x.args[1] for x in self.send.call_args_list],
-                         ['Owner (ChatGPT)\nOne','Owner (ChatGPT)\nTwo'])
+                         ['\u200b\n>>> **Owner (ChatGPT)**\nOne','\u200b\n>>> **Owner (ChatGPT)**\nTwo'])
         self.incoming(self.msg(),['First\n\nSecond'])
         self.assertEqual([x.args[1] for x in self.send.call_args_list[2:]],['First','Second'])
 

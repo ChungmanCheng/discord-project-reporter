@@ -223,6 +223,12 @@ def deliver(home,ids,token,source,created,bubbles,reply_to=None,advance_cursor=T
             try:
                 image = images[i] if i < len(images) else None
                 kwargs = {'verify_image': True} if image is not None else {}
+                # Discord groups consecutive posts by the same bot. Give each
+                # owner turn a visible gap and quote rail. Render only on send
+                # so existing receipt hashes and retry identities stay stable.
+                if source.startswith('chatgpt-owner:'):
+                    header, body = text.split('\n', 1)
+                    text = f'\u200b\n>>> **{header}**\n{body}'
                 outcome,detail=discord.send(ids[0],text,nonce,image,token,reply_to=reply_to,**kwargs)
             except Exception: outcome,detail='uncertain',None
             with state.transaction(db):
