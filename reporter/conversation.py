@@ -296,6 +296,14 @@ def answer_forwarded(home,ids,token,raw):
         raise ValueError('forwarded source mismatch')
     return deliver(home,ids,token,'chatgpt-answer:'+source,created,bubbles,reply_to=receipt,advance_cursor=False)
 
+def decision_notice(home, ids, token, raw):
+    """Notify only. Never accept a question, options, credentials or a decision."""
+    event = parse(raw, ('source_id', 'created_at'))
+    event['bubbles'] = ['🔔 I need your input. Open our ChatGPT chat to approve or choose an option.']
+    # Share the notice ledger so a source cannot also produce a regular notice.
+    return notify(home, ids, token, json.dumps(event).encode())
+
+
 def notify(home,ids,token,raw):
     """Deliver a new, verified ordinary proactive notice using its source ID.
     A trusted producer classifies visible notices; never feed a transcript,

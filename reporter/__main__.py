@@ -51,7 +51,7 @@ def parser():
     follow.add_argument("--png", type=Path, action="append", default=[])
     notice=commands.add_parser("chat-owner-notice-enable", help="opt in to ordinary proactive notices in the existing private owner channel")
     notice.add_argument("--confirm-private",action="store_true",required=True)
-    for verb in ("chat-owner-notice-status","chat-owner-notice-disable","chat-owner-notice"):
+    for verb in ("chat-owner-notice-status","chat-owner-notice-disable","chat-owner-notice","chat-owner-decision"):
         commands.add_parser(verb)
     for verb in ("chat-owner-status","chat-owner-disable","chat-owner-poll","chat-owner-reply","chat-owner-forward","chat-owner-answer-forwarded","chat-owner-prune"):
         commands.add_parser(verb)
@@ -91,6 +91,10 @@ def run(args):
             return int(result["status"] != "sent")
         if command == "chat-owner-notice-enable":
             conversation.notice_enable(home,ids,token);emit(conversation.notice_status(home));return 0
+        if command == "chat-owner-decision":
+            result = conversation.decision_notice(home, ids, token, sys.stdin.buffer.read(conversation.MAX_INPUT + 1))
+            emit(result)
+            return int(result["status"] != "sent")
         if command == "chat-owner-notice":
             result=conversation.notify(home,ids,token,sys.stdin.buffer.read(conversation.MAX_INPUT+1));emit(result)
             return int(result["status"]!="sent")

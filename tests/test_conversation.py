@@ -96,6 +96,42 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(payload['allowed_mentions'],{'parse':[],'replied_user':False})
     def notice(self,source='notice-1',when=None,bubbles=None):
         return c.notify(self.home,IDS,TOKEN,json.dumps({'source_id':source,'created_at':state.utc(self.now if when is None else when),'bubbles':bubbles or ['New notice']}).encode())
+    def decision(self, source='decision-1', **extra):
+        data = dict(source_id=source, created_at=state.utc(self.now))
+        data.update(extra)
+        return c.decision_notice(self.home, IDS, TOKEN, json.dumps(data).encode())
+
+    def test_decision_fixed_private_once_per_card(self):
+        c.notice_enable(self.home, IDS, TOKEN)
+        before = c.status(self.home)['cursor']
+        self.assertEqual(self.decision(), {'status':'sent', 'sent':1})
+        self.assertEqual(self.send.call_args.args[1], '🔔 I need your input. Open our ChatGPT chat to approve or choose an option.')
+        self.assertIsNone(self.send.call_args.kwargs['reply_to'])
+        self.assertEqual(self.decision()['status'], 'sent')
+        self.send.assert_called_once()
+        self.assertEqual(self.notice(source='decision-1')['status'], 'conflict')
+        self.assertEqual(self.decision('decision-2')['sent'], 1)
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(c.status(self.home)['cursor'], before)
+
+    def test_decision_rejects_content_or_controls(self):
+        c.notice_enable(self.home, IDS, TOKEN)
+        for field in ('question','text','options','token','approve','bubbles','url'):
+            with self.assertRaises(ValueError):
+                self.decision(**{field:'unexpected'})
+        self.send.assert_not_called()
+
+    def test_decision_respects_grant_and_time(self):
+        with self.assertRaises(ValueError):
+            self.decision()
+        c.notice_enable(self.home, IDS, TOKEN)
+        for delta in (-1, 1):
+            self.assertEqual(self.decision(created_at=state.utc(self.now+delta))['status'], 'disabled')
+        c.notice_disable(self.home)
+        with self.assertRaises(ValueError):
+            self.decision()
+        self.send.assert_not_called()
+
     def test_notice_requires_explicit_grant_and_no_backfill(self):
         with self.assertRaises(ValueError):self.notice()
         c.notice_enable(self.home,IDS,TOKEN)

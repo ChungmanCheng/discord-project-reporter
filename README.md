@@ -216,6 +216,18 @@ text, and never advances the native Discord owner-message cursor. The consuming
 assistant should reuse the actual answer from the authorized source conversation
 where appropriate and never repeat side effects or treat bot messages as triggers.
 
+### ChatGPT decision reminders (optional)
+
+With the private owner conversation and notices enabled, a trusted producer
+can call `chat-owner-decision` with the same home and env file. Pass only
+`{"source_id":"card-123","created_at":"2027-01-01T09:00:00Z"}` on stdin.
+Use the original visible request ID and timestamp, not the user’s response.
+Only opt in for new approval or choice requests from the verified assistant;
+skip resolved, withdrawn and historical requests. This CLI does not read ChatGPT.
+It sends one fixed reminder per source, sharing the ordinary notice ledger.
+Never send prompt text, options, links, codes or actions. Decisions stay in
+ChatGPT. This is not a Discord approval button or a second polling service.
+
 ### Ordinary proactive notices (optional)
 
 The owner can separately opt in to new ordinary proactive notifications from a
